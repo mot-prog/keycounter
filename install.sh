@@ -23,10 +23,11 @@ cp "$REPO/src/daemon.py"   "$SHARE/daemon.py"
 cp "$REPO/src/tui.py"      "$SHARE/tui.py"
 cp "$REPO/src/doctor.py"   "$SHARE/doctor.py"
 cp "$REPO/src/gui.py"      "$SHARE/gui.py"
+cp "$REPO/src/probe.py"    "$SHARE/probe.py"
 cp "$REPO/src/keycounter.sh" "$BIN/keycounter"
 chmod 755 "$BIN/keycounter"
 cp "$REPO/keycounter.service" "$UNIT_DIR/$SVC"
-chmod 644 "$SHARE/daemon.py" "$SHARE/tui.py" "$SHARE/doctor.py" "$SHARE/gui.py" "$UNIT_DIR/$SVC"
+chmod 644 "$SHARE/daemon.py" "$SHARE/tui.py" "$SHARE/doctor.py" "$SHARE/gui.py" "$SHARE/probe.py" "$UNIT_DIR/$SVC"
 if python3 -c "import PySide6" >/dev/null 2>&1; then
   # Optional GUI (pacman -S python-pyside6): add a launcher to the app menu.
   mkdir -p "$HOME/.local/share/applications"

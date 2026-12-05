@@ -13,7 +13,7 @@ import shutil
 import sys
 from datetime import datetime
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 
 
 def _data_home():
@@ -27,6 +27,33 @@ def _runtime_dir():
 
 DB_FILE = os.path.join(_data_home(), "keycounter", "stats.json")
 LEGACY_SESSION_FILE = os.path.join(_runtime_dir(), "keycounter_session.json")
+
+# Tunable latencies (shared with the daemon): press-to-display delay is roughly
+# flush_seconds (daemon: how often memory counts hit disk) + watch_seconds
+# (watch/GUI: how often they re-read the file). RAM usage is identical at any
+# setting — only the write/read cadence changes.
+CONFIG_FILE = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "keycounter", "config.json")
+CONFIG_LIMITS = {"flush_seconds": (0.1, 30.0), "watch_seconds": (0.2, 30.0)}
+CONFIG_DEFAULTS = {"flush_seconds": 0.5, "watch_seconds": 0.5}
+
+
+def read_app_config():
+    """Config dict with clamped values; missing/broken file means defaults."""
+    cfg = dict(CONFIG_DEFAULTS)
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            for k, (lo, hi) in CONFIG_LIMITS.items():
+                try:
+                    cfg[k] = min(max(float(raw[k]), lo), hi)
+                except (KeyError, TypeError, ValueError):
+                    pass
+    except (OSError, ValueError):
+        pass
+    return cfg
 
 RESET = "\033[0m"
 DIM = "\033[38;5;240m"
@@ -417,4 +444,17 @@ def render():
 
 
 if __name__ == "__main__":
-    render()
+    if "--watch" in sys.argv[1:]:
+        # Built-in watch: re-read config every tick, so `keycounter config
+        # watch=0.3` takes effect live (no restart needed).
+        import time
+        try:
+            while True:
+                sys.stdout.write("\033[H\033[2J")
+                render()
+                sys.stdout.flush()
+                time.sleep(read_app_config()["watch_seconds"])
+        except KeyboardInterrupt:
+            pass
+    else:
+        render()

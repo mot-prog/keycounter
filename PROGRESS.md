@@ -93,15 +93,47 @@ totals, `keycounter_session.json` gone (renamed then cleaned), doctor all green.
 
 ## Open objectives (remaining)
 
-- **Host activation** (user side): run `bash install.sh` from a desktop terminal,
-  then `keycounter doctor`. The v0.2 host daemon keeps counting until then; the
-  restart performs the v1→v2 store migration automatically.
-- Optional: GUI needs `python-pyside6` installed on the host.
-- Both bonus tasks are DONE (below); only activation + optional GitHub push remain.
+- **Activate v0.3.1 code in the running daemon** (user, desktop terminal):
+  `keycounter restart` — the deployed files are already v0.3.1 but the live
+  systemd unit still runs the pre-restart (v0.3.0) code; restart also re-stamps
+  stats.json `version: 2`.
+- **Fn verdict** (user): `keycounter probe 20` + mash Fn. Nothing printed ⇒
+  firmware swallow (expected on most boards); a code printed ⇒ counted live.
+- Optional: GitHub push (remote still not created).
+
+## v0.3.1 — latency config, probe tool, PATH + exec bits (2026-12-05 evening)
+
+User reported (m00644): works on host (3 865 presses migrated, mouse counting
+live), Fn next to AltGr never counted, wants lower press→display latency with a
+selectable setting if it costs RAM, `keycounter` not found in terminal, asks how
+to keep install.sh executable in git (answer: git tracks the mode bit itself —
+`git update-index --chmod=+x` / commit 100755; gitignore excludes files, it is
+the wrong tool here).
+
+- Latency: no RAM cost at any setting (fixed dict). `flush_seconds` (0.1–30,
+  default 0.5) daemon disk cadence, hot-reloaded via config-file mtime check;
+  `watch_seconds` (0.2–30, default 0.5) watch/GUI refresh (re-read each tick).
+  `tui.read_app_config()` + `~/.config/keycounter/config.json`; CLI
+  `keycounter config [flush=…|flush_seconds=… …]`; `keycounter watch` is now
+  `tui --watch` (single render loop, no `clear`-sleep-1 shell loop).
+- `src/probe.py`: prints raw EV_KEY lines from all readable event nodes for N s
+  — empirical Fn/firmware test; graceful message + exit 2 when nodes unreadable.
+- Fixes: daemon `DB_VERSION` was still 1 while writing v2 fields (live store
+  shows `version: 1` — restart re-stamps to 2); CLI never shifted argv so new
+  subcommands needed `${@:2}`/`${2:-20}` (reset already used `${2:-}`).
+- Host-side applied: PATH `~/.local/bin` appended to `.zshrc` + `.bashrc`
+  (backups `*.bak.keycounter`); v0.3.1 files copied into `~/.local/share/keycounter`
+  + `~/.local/bin/keycounter` (checksums verified); exec bits set on all scripts
+  (commit records 100755 in git).
+- Tests: 47 checks green (config defaults/clamp/CLI round-trip, probe smoke,
+  store version 2). `install.sh` now deploys `src/probe.py`.
 
 ## Test evidence
 
-- `python3 tests/test_keycounter.py` → 25 checks: migration correctness, no double-count
+- `python3 tests/test_keycounter.py` → 47 checks: migration correctness, no double-count
   on restart, created_at handling, single-instance lock, SIGTERM shutdown, daily backup,
-  KEY_FN mapping, TUI Fn keycap + bezel + firmware note, guarded reset, doctor smoke.
+  KEY_FN mapping, mouse buttons/wheel/travel/device_kind/v1-upgrade, TUI Fn keycap +
+  bezel + firmware note + mouse panel, guarded reset, latency config (defaults/clamp/CLI),
+  probe smoke, GUI compile + offscreen instantiation, doctor smoke.
 - Rendered sample TUI verified visually (Fn keycap position, bezel stamp, AZERTY labels).
+- GUI heatmap verified offscreen (gui_preview.png).

@@ -24,9 +24,8 @@ import time
 from datetime import datetime, timezone
 from selectors import DefaultSelector, EVENT_READ
 
-APP_VERSION = "0.3.0"
-DB_VERSION = 1
-FLUSH_INTERVAL = 3.0  # seconds between buffered flushes
+APP_VERSION = "0.3.1"
+DB_VERSION = 2  # v2 shape = keys + buttons + wheel + travel_px
 
 try:
     from evdev import InputDevice, ecodes, list_devices
@@ -36,6 +35,16 @@ except ImportError:
         "(pacman -S python-evdev  or  pip install evdev)\n"
     )
     sys.exit(1)
+
+# Shared config loader (tui.py has only stdlib imports; same install directory).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from tui import CONFIG_FILE as APP_CONFIG_FILE, read_app_config
+except ImportError:  # standalone fallback
+    APP_CONFIG_FILE = os.path.expanduser("~/.config/keycounter/config.json")
+
+    def read_app_config():
+        return {"flush_seconds": 0.5, "watch_seconds": 0.5}
 
 # Mouse buttons we track. BTN_SIDE == BTN_BACK and BTN_EXTRA == BTN_FORWARD are
 # identical evdev codes (275/276), counted once each.
@@ -428,6 +437,11 @@ def main():
         log("WARNING: no keyboard/mouse devices tracked yet — check `keycounter doctor`")
 
     last_flush = time.monotonic()
+    flush_secs = read_app_config()["flush_seconds"]
+    try:
+        last_cfg_mtime = os.stat(APP_CONFIG_FILE).st_mtime
+    except OSError:
+        last_cfg_mtime = 0.0
     while not stopping["flag"]:
         scan_devices(selector, tracked, denied_logged)  # hotplug: attach/detach safely
         for key, _ in selector.select(timeout=1.0):
@@ -445,7 +459,15 @@ def main():
                 log(f"read error on {getattr(dev, 'path', '?')}: {exc}")
                 drop_device(selector, key, tracked)
         now = time.monotonic()
-        if dirty and now - last_flush >= FLUSH_INTERVAL:
+        try:  # hot config reload (keycounter config flush=... applies within ~1 s)
+            cfg_mtime = os.stat(APP_CONFIG_FILE).st_mtime
+        except OSError:
+            cfg_mtime = 0.0
+        if cfg_mtime != last_cfg_mtime:
+            last_cfg_mtime = cfg_mtime
+            flush_secs = read_app_config()["flush_seconds"]
+            log(f"config reloaded: flush_seconds={flush_secs}")
+        if dirty and now - last_flush >= flush_secs:
             try:
                 save_state(state)
                 dirty = False

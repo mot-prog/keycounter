@@ -29,20 +29,57 @@ tests/             offline tests (no /dev/input needed)
 ```bash
 bash install.sh          # copies files, enables + restarts the service, migrates old data
 keycounter doctor        # verify everything end-to-end
-keycounter watch         # live TUI
+keycounter watch         # live TUI (refreshes every 0.5 s by default)
 ```
+
+If `keycounter` is "command not found", open a **new** terminal (install.sh adds
+`~/.local/bin` to PATH in your shell rc; older sessions don't see it).
 
 ## Commands
 
-`keycounter {start|stop|restart|status|doctor|show|watch|reset --confirm-wipe}`
+`keycounter {start|stop|restart|status|doctor|show|gui|watch|probe [sec]|config [key=value ...]|reset --confirm-wipe}`
 
 Lifetime data is never erased without `--confirm-wipe`, and a timestamped backup
 is written even then.
 
+## Latency (press → displayed)
+
+Two knobs, tuned live — no code changes, and **RAM usage is identical at every
+setting** (the counter is a fixed-size dictionary; only the disk-flush frequency
+changes, at most ~10 writes/s at the fastest setting):
+
+- `flush_seconds` (default **0.5**, range 0.1–30): how often the daemon writes
+  the store to disk. Lower = fresher `show`, more fsyncs.
+- `watch_seconds` (default **0.5**, range 0.2–30): refresh period of `watch`
+  and the GUI. `keycounter show` is always direct-from-disk (no refresh lag).
+
+```bash
+keycounter config                    # show effective values
+keycounter config flush=0.1 watch=0.2   # snappiest; daemon reloads within ~1 s
+keycounter config flush_seconds=2 watch_seconds=1
+```
+
+Config file: `~/.config/keycounter/config.json` (created on first `config` write).
+
+## Fn key not counted?
+
+Most laptop embedded controllers (and many desktop keyboards) **swallow Fn inside
+firmware** — no kernel event ever exists, so no counter can see it. Prove it in
+your session:
+
+```bash
+keycounter probe 20      # prints every key event for 20 s; press Fn repeatedly
+```
+
+If nothing prints while you mash Fn but letters appear for other keys, it is the
+firmware — the TUI then shows `Fn —` with a hardware note. If a code DOES appear
+(some boards emit KEY_FN 0x1d0 or a consumer code), it is counted automatically.
+
 ## Data & safety
 
 - Store: `~/.local/share/keycounter/stats.json` — atomic writes
-  (tmp → `fsync` → `os.replace` → dir `fsync`), buffered flush every ≤3 s,
+  (tmp → `fsync` → `os.replace` → dir `fsync`), buffered flush every ≤0.5 s by
+  default (tunable via `keycounter config`, see Latency),
   final flush on `SIGTERM`/`SIGINT`, daily `stats.json.bak` backup, corrupt-file
   quarantine + fallback to the backup.
 - First start migrates the old volatile `$XDG_RUNTIME_DIR/keycounter_session.json`

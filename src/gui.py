@@ -140,7 +140,12 @@ class Window(QWidget):
         self.reload()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.reload)
-        self.timer.start(5000)
+        self._apply_refresh()
+        self.timer.timeout.connect(self._apply_refresh)
+
+    def _apply_refresh(self):
+        # watch_seconds from ~/.config/keycounter/config.json, re-read each tick
+        self.timer.start(int(tui.read_app_config()["watch_seconds"] * 1000))
 
     def reload(self):
         counts, created, source, mouse = tui.load_stats()

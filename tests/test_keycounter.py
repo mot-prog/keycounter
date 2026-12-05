@@ -115,6 +115,7 @@ norm = daemon.normalize_state(old_schema)
 check(norm["keys"] == {"KEY_A": 3} and norm["buttons"]["BTN_LEFT"] == 0
       and norm["travel_px"] == 0,
       "normalize_state upgrades v1 store (adds mouse sections)")
+check(norm["version"] == 2, "normalize_state stamps schema version 2")
 
 # ---------------------------------------------------------------- unit: backup
 db = daemon.DB_FILE
@@ -151,6 +152,7 @@ with open(db) as f:
     data = json.load(f)
 check(data["keys"] == {"KEY_A": 5, "KEY_SPACE": 10, "KEY_FN": 2},
       "legacy counts merged; non-KEY_/negative keys dropped")
+check(data["version"] == 2, "persisted store declares schema version 2")
 created = datetime.fromisoformat(data["created_at"])
 check((datetime.now().astimezone() - created).days >= 28,
       "created_at backdated to legacy file age (~30 days)")
@@ -244,6 +246,39 @@ check(r.returncode == 1 and "--confirm-wipe" in r.stdout, "reset refuses without
 r = subprocess.run(["bash", CLI, "bogus-cmd"], env=env_for_sub(),
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
 check(r.returncode == 1 and "Usage" in r.stdout, "CLI shows usage on unknown command")
+
+# ---------------------------------------------------------------- latency config
+import tui  # noqa: E402  (env already pinned above; stdlib-only module)
+cfg = tui.read_app_config()
+check(cfg == {"flush_seconds": 0.5, "watch_seconds": 0.5},
+      "config defaults without config file (flush 0.5 s / watch 0.5 s)")
+os.makedirs(os.path.dirname(tui.CONFIG_FILE), exist_ok=True)
+with open(tui.CONFIG_FILE, "w") as f:
+    json.dump({"flush_seconds": 0.01, "watch_seconds": 99, "junk": "x"}, f)
+cfg2 = tui.read_app_config()
+check(cfg2["flush_seconds"] == 0.1 and cfg2["watch_seconds"] == 30.0,
+      "config values clamped into safe limits (0.1-30 s)")
+os.remove(tui.CONFIG_FILE)
+
+r = subprocess.run(["bash", CLI, "config", "flush=0.3", "watch=0.4", "garbage"],
+                   env=env_for_sub(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   text=True, timeout=15)
+cfg_file = os.path.join(HOME, ".config", "keycounter", "config.json")
+check(r.returncode == 0 and "ignoring" in r.stdout, "CLI config tolerates junk args")
+d_cfg = json.load(open(cfg_file))
+check(d_cfg == {"flush_seconds": 0.3, "watch_seconds": 0.4}, "CLI config writes merged JSON")
+r = subprocess.run(["bash", CLI, "config"], env=env_for_sub(),
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+check("flush_seconds = 0.3" in r.stdout and "watch_seconds = 0.4" in r.stdout,
+      "CLI config prints effective values")
+os.remove(cfg_file)
+
+# ---------------------------------------------------------------- probe smoke
+r = subprocess.run([sys.executable, os.path.join(REPO, "src", "probe.py"), "0.1"],
+                   env=env_for_sub(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   text=True, timeout=30)
+check(r.returncode in (0, 2) and ("No readable" in r.stdout or "Probing" in r.stdout),
+      "probe.py degrades gracefully without readable /dev/input")
 
 # ---------------------------------------------------------------- GUI smoke
 import py_compile  # noqa: E402
