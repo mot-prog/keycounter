@@ -52,6 +52,33 @@
 - "Tracking since YYYY-MM-DD • N days" in the header **and** engraved on the keyboard's
   bottom bezel (`╰─── ... ───╯` footer).
 
+## Bonus A — mouse tracking — IMPLEMENTED (v0.3.0)
+
+- Daemon counts (lifetime totals, per code): EV_KEY `BTN_LEFT/RIGHT/MIDDLE/SIDE/EXTRA`;
+  EV_REL wheel from `REL_WHEEL(_HW)` + `REL_HWHEEL(_HW)` (high-res merged);
+  travel = **odometer** summing raw `hypot(dx,dy)` per EV_REL event.
+- Store schema **v2** adds `buttons`, `wheel{up,down,left,right}`, `travel_px`;
+  `normalize_state()` upgrades v1 dicts (daemon restart picks it up automatically).
+- Only device kinds `kbd`/`mouse` attach (name heuristics; touchpads ignored so their
+  motion doesn't pollute the odometer).
+- TUI gained the `Mouse` boxed panel next to the nav block: clicks (L/R/M/S1/S2, heat
+  colors), scroll (▲▼◀▶), travel line `≈ N Mpx ≈ human @96dpi (odometer estimate)`.
+  Hidden entirely when no mouse data.
+- `keycounter reset --confirm-wipe` clears mouse keys too; created_at kept.
+
+## Bonus B — GitHub repo + PySide6 GUI — IMPLEMENTED
+
+- `src/gui.py`: PySide6 (Qt6) window — header line, graphical AZERTY heatmap
+  (QPainter, same heat bands as TUI, counts on hot keys), one-line mouse summary,
+  5 s auto-reload, 10 % DPI bump on HiDPI. `keycounter gui`; ImportError prints
+  install hint. `keycounter.desktop` launcher installed by install.sh when PySide6
+  present (`pacman -S python-pyside6`).
+- Packaging: MIT `LICENSE`, `.gitignore` (never commits stats.json), git repo
+  initialized on `main` with full initial commit. **GitHub remote not created** —
+  push instructions are in the final report; user must create the GitHub repo.
+- Visual QA: offscreen render with realistic fixture (screenshot `gui_preview.png`,
+  gitignored) — layout, AZERTY labels, heat bands, mouse line all correct.
+
 ## How to activate on the host (from a desktop terminal)
 
 ```bash
@@ -64,12 +91,13 @@ The old running daemon keeps counting until then; install restarts the service, 
 performs the migration. Expected after install: `stats.json` exists with the old session
 totals, `keycounter_session.json` gone (renamed then cleaned), doctor all green.
 
-## Open objectives (pending user decision)
+## Open objectives (remaining)
 
-- **Bonus A — mouse tracking**: EV_REL/BTN_* devices, click + wheel + optional odometer,
-  ASCII mouse widget in TUI. Not started.
-- **Bonus B — GitHub repo + native GUI**: pyproject/LICENSE/PKGBUILD packaging and a
-  GTK4/libadwaita or PySide6 heatmap app. Not started.
+- **Host activation** (user side): run `bash install.sh` from a desktop terminal,
+  then `keycounter doctor`. The v0.2 host daemon keeps counting until then; the
+  restart performs the v1→v2 store migration automatically.
+- Optional: GUI needs `python-pyside6` installed on the host.
+- Both bonus tasks are DONE (below); only activation + optional GitHub push remain.
 
 ## Test evidence
 
