@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime artifacts / test sandboxes — never commit real keystroke data
+*.pyc
+*.migrated
+stats.json
+stats.json.bak
+stats.json.pre-wipe-*
+keycounter_session.json
+keycounter_session
+kct-test-*/
+
+# Local scratch
+*.log
+.DS_Store
+gui_preview.png

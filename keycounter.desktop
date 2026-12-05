@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=KeyCounter
+GenericName=Keystroke heatmap
+Comment=Lifetime keystroke and mouse statistics for the AZERTY 100% layout
+Exec=python3 %h/.local/share/keycounter/gui.py
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;

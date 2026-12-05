@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Offline tests for keycounter (runnable in a container without /dev/input).
+
+Covers: legacy migration, created_at from legacy file age, no double-counting
+on restart, single-instance lock, clean SIGTERM shutdown with final flush,
+daily backup on new day, press_name/KEY_FN mapping, mouse event handling
+(buttons, wheel directions, travel odometer, device_kind, v1 schema upgrade),
+TUI rendering (Fn keycap, tracking-since bezel, mouse panel), and the guarded
+reset in the CLI.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+
+ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DAEMON = os.path.join(REPO, "src", "daemon.py")
+TUI = os.path.join(REPO, "src", "tui.py")
+CLI = os.path.join(REPO, "src", "keycounter.sh")
+
+tmp = tempfile.mkdtemp(prefix="kct-test-")
+HOME = os.path.join(tmp, "home")
+RT = os.path.join(tmp, "run")
+os.makedirs(HOME, exist_ok=True)
+os.makedirs(RT, exist_ok=True)
+
+# Env must be set BEFORE importing daemon (paths are module constants).
+os.environ["HOME"] = HOME
+os.environ.pop("XDG_DATA_HOME", None)
+os.environ["XDG_RUNTIME_DIR"] = RT
+
+sys.path.insert(0, os.path.join(REPO, "src"))
+import daemon  # noqa: E402
+
+PASS = 0
+
+
+def check(cond, name):
+    global PASS
+    assert cond, f"FAILED: {name}"
+    PASS += 1
+    print(f"  ok  {name}")
+
+
+def env_for_sub():
+    e = dict(os.environ)
+    e["HOME"] = HOME
+    e["XDG_RUNTIME_DIR"] = RT
+    e.pop("XDG_DATA_HOME", None)
+    return e
+
+
+# ---------------------------------------------------------------- unit: names
+check(daemon.press_name(30) == "KEY_A", "press_name KEY_A (30)")
+check(daemon.press_name(0x1D0) == "KEY_FN", "press_name KEY_FN (0x1d0)")
+check(daemon.press_name(9999) is None, "press_name unknown code -> None")
+list_code = next((c for c, v in __import__("evdev").ecodes.KEY.items()
+                  if isinstance(v, list) and v and v[0].startswith("KEY_")), None)
+if list_code is not None:
+    check(daemon.press_name(list_code) == __import__("evdev").ecodes.KEY[list_code][0],
+          "press_name handles list-named code")
+check(daemon.count_press({"KEY_A": 1}, 30) == 1, "count_press increments")
+
+# ---------------------------------------------------------------- unit: mouse
+from evdev import ecodes  # noqa: E402
+
+
+class FakeEv:
+    def __init__(self, t, c, v):
+        self.type, self.code, self.value = t, c, v
+
+
+class FakeDev:
+    def __init__(self, caps=None):
+        self._kc = {"dx": 0, "dy": 0}
+        self._caps = caps or {}
+
+    def capabilities(self):
+        return self._caps
+
+
+st = daemon.new_state()
+fd = FakeDev()
+daemon.handle_event(FakeEv(ecodes.EV_KEY, ecodes.BTN_LEFT, 1), st, fd)
+check(st["buttons"]["BTN_LEFT"] == 1, "handle_event counts BTN_LEFT press")
+daemon.handle_event(FakeEv(ecodes.EV_KEY, ecodes.BTN_LEFT, 0), st, fd)
+check(st["buttons"]["BTN_LEFT"] == 1, "button release not counted")
+daemon.handle_event(FakeEv(ecodes.EV_KEY, ecodes.BTN_TOOL_FINGER, 1), st, fd)
+check(sum(st["buttons"].values()) == 1, "untracked BTN_* codes (touchpad tool) ignored")
+daemon.handle_event(FakeEv(ecodes.EV_REL, ecodes.REL_WHEEL, 3), st, fd)
+daemon.handle_event(FakeEv(ecodes.EV_REL, ecodes.REL_WHEEL, -2), st, fd)
+daemon.handle_event(FakeEv(ecodes.EV_REL, ecodes.REL_HWHEEL, -1), st, fd)
+check(st["wheel"] == {"up": 3, "down": 2, "left": 1, "right": 0}, "wheel tick directions")
+daemon.handle_event(FakeEv(ecodes.EV_REL, ecodes.REL_X, 3), st, fd)
+daemon.handle_event(FakeEv(ecodes.EV_REL, ecodes.REL_Y, 4), st, fd)
+check(daemon.flush_travel(fd, st) and st["travel_px"] == 5, "travel odometer hypot(3,4)=5")
+check(not daemon.flush_travel(fd, st), "travel flush idempotent when idle")
+check(daemon.device_kind(FakeDev({ecodes.EV_KEY: [ecodes.KEY_A]})) == (True, False),
+      "device_kind: keyboard")
+check(daemon.device_kind(FakeDev({ecodes.EV_REL: [ecodes.REL_X],
+                                  ecodes.EV_KEY: [ecodes.BTN_LEFT]})) == (False, True),
+      "device_kind: mouse")
+check(daemon.device_kind(FakeDev({ecodes.EV_ABS: [0, 1]})) is None,
+      "device_kind: touchpad-only device ignored")
+old_schema = {"version": 1, "app_version": "0.2.0", "created_at": "2026-01-01T00:00:00+01:00",
+              "keys": {"KEY_A": 3}}
+norm = daemon.normalize_state(old_schema)
+check(norm["keys"] == {"KEY_A": 3} and norm["buttons"]["BTN_LEFT"] == 0
+      and norm["travel_px"] == 0,
+      "normalize_state upgrades v1 store (adds mouse sections)")
+
+# ---------------------------------------------------------------- unit: backup
+db = daemon.DB_FILE
+os.makedirs(daemon.STATE_DIR, exist_ok=True)
+state0 = daemon.new_state("2026-01-01T12:00:00+01:00")
+state0["keys"] = {"KEY_A": 7}
+daemon.save_state(state0)
+old = time.time() - 86400 * 2
+os.utime(db, (old, old))
+loaded, dirty = daemon.load_state()
+check(os.path.exists(daemon.DB_BAK), "daily backup created when file is from a previous day")
+check(loaded["keys"] == {"KEY_A": 7}, "load_state round-trips keys")
+check(loaded["created_at"] == "2026-01-01T12:00:00+01:00", "created_at preserved across reload")
+
+# ---------------------------------------------------------------- migration E2E
+legacy = {"KEY_A": 5, "KEY_SPACE": 10, "KEY_FN": 2, "bogus": 99, "KEY_NEG": -3}
+legacy_path = os.path.join(RT, "keycounter_session.json")
+with open(legacy_path, "w") as f:
+    json.dump(legacy, f)
+born = time.time() - 86400 * 30
+os.utime(legacy_path, (born, born))
+os.remove(db)
+os.remove(daemon.DB_BAK)
+
+proc = subprocess.Popen([sys.executable, DAEMON], env=env_for_sub(),
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+time.sleep(1.2)
+proc.send_signal(signal.SIGTERM)
+out = proc.communicate(timeout=10)[0]
+check(proc.returncode == 0, "daemon exits 0 on SIGTERM")
+check("migrated" in out and "shutdown complete" in out, "migration + final flush logged")
+
+with open(db) as f:
+    data = json.load(f)
+check(data["keys"] == {"KEY_A": 5, "KEY_SPACE": 10, "KEY_FN": 2},
+      "legacy counts merged; non-KEY_/negative keys dropped")
+created = datetime.fromisoformat(data["created_at"])
+check((datetime.now().astimezone() - created).days >= 28,
+      "created_at backdated to legacy file age (~30 days)")
+check(not os.path.exists(legacy_path) and os.path.exists(legacy_path + ".migrated"),
+      "legacy file renamed to .migrated (never silently deleted)")
+
+# restart: no double count
+proc = subprocess.Popen([sys.executable, DAEMON], env=env_for_sub(),
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+time.sleep(1.0)
+proc.send_signal(signal.SIGTERM)
+out = proc.communicate(timeout=10)[0]
+with open(db) as f:
+    data = json.load(f)
+check(data["keys"] == {"KEY_A": 5, "KEY_SPACE": 10, "KEY_FN": 2},
+      "restart does not double-count legacy data")
+
+# ---------------------------------------------------------------- lock guard
+p1 = subprocess.Popen([sys.executable, DAEMON], env=env_for_sub(),
+                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+time.sleep(0.8)
+p2 = subprocess.run([sys.executable, DAEMON], env=env_for_sub(),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+check(p2.returncode == 1 and "already running" in p2.stdout,
+      "second daemon refuses to start (single-instance lock)")
+p1.send_signal(signal.SIGTERM)
+p1.communicate(timeout=10)
+
+# ---------------------------------------------------------------- TUI render
+stats_env = env_for_sub()
+stats_env["COLUMNS"] = "160"
+r = subprocess.run([sys.executable, TUI], env=stats_env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True, timeout=10)
+check(r.returncode == 0, "tui renders")
+check("Fn" in r.stdout and "AltGr" in r.stdout, "bottom row shows Fn keycap (right of AltGr)")
+check("Tracking since" in r.stdout and "╰" in r.stdout, "tracking-since engraved on bezel")
+check("firmware" not in r.stdout.lower(), "no firmware note when KEY_FN has real counts")
+
+# KEY_FN = 0 -> subtle firmware note
+data["keys"]["KEY_FN"] = 0
+with open(db, "w") as f:
+    json.dump(data, f)
+r_fn = subprocess.run([sys.executable, TUI], env=stats_env, stdout=subprocess.PIPE,
+                      stderr=subprocess.STDOUT, text=True, timeout=10)
+check("firmware" in r_fn.stdout.lower(), "Fn=0 shows firmware/hardware note")
+data["keys"]["KEY_FN"] = 2
+with open(db, "w") as f:
+    json.dump(data, f)
+plain = ANSI_RE.sub("", r.stdout)
+check("Top 5: SPACE: 10, Q: 5, Fn: 2" in plain,
+      "Top 5 sorted, friendly names (KEY_A -> AZERTY Q)")
+
+# mouse panel appears when mouse data exists
+data["buttons"] = {"BTN_LEFT": 120, "BTN_RIGHT": 30, "BTN_MIDDLE": 4,
+                   "BTN_SIDE": 12, "BTN_EXTRA": 8}
+data["wheel"] = {"up": 400, "down": 350, "left": 5, "right": 2}
+data["travel_px"] = 3_420_000
+with open(db, "w") as f:
+    json.dump(data, f)
+r_m = subprocess.run([sys.executable, TUI], env=stats_env, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, text=True, timeout=10)
+check("Mouse" in r_m.stdout and "clicks" in r_m.stdout and "travel" in r_m.stdout,
+      "mouse panel rendered when data present")
+check("≈ 3.42 Mpx ≈ 905 m" in r_m.stdout, "travel odometer humanized (@96 dpi conversion)")
+for sect in ("buttons", "wheel"):
+    data.pop(sect)
+data["travel_px"] = 0
+with open(db, "w") as f:
+    json.dump(data, f)
+r_nm = subprocess.run([sys.executable, TUI], env=stats_env, stdout=subprocess.PIPE,
+                      stderr=subprocess.STDOUT, text=True, timeout=10)
+check("Mouse" not in r_nm.stdout, "mouse panel hidden when no mouse data")
+
+# legacy fallback in tui (no stats, legacy present)
+r2_home = os.path.join(tmp, "home2")
+os.makedirs(os.path.join(r2_home, ".local", "share"), exist_ok=True)
+rt2 = os.path.join(tmp, "run2")
+os.makedirs(rt2, exist_ok=True)
+with open(os.path.join(rt2, "keycounter_session.json"), "w") as f:
+    json.dump({"KEY_A": 1}, f)
+e2 = dict(os.environ); e2["HOME"] = r2_home; e2["XDG_RUNTIME_DIR"] = rt2
+e2["COLUMNS"] = "160"; e2.pop("XDG_DATA_HOME", None)
+r2 = subprocess.run([sys.executable, TUI], env=e2, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, timeout=10)
+check("migration pending" in r2.stdout, "tui flags pending migration when reading legacy file")
+
+# ---------------------------------------------------------------- CLI guard
+r = subprocess.run(["bash", CLI, "reset"], env=env_for_sub(),
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+check(r.returncode == 1 and "--confirm-wipe" in r.stdout, "reset refuses without --confirm-wipe")
+r = subprocess.run(["bash", CLI, "bogus-cmd"], env=env_for_sub(),
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+check(r.returncode == 1 and "Usage" in r.stdout, "CLI shows usage on unknown command")
+
+# ---------------------------------------------------------------- GUI smoke
+import py_compile  # noqa: E402
+py_compile.compile(os.path.join(REPO, "src", "gui.py"), doraise=True)
+check(True, "gui.py compiles")
+try:
+    import PySide6  # noqa: F401
+    have_pyside = True
+except ImportError:
+    have_pyside = False
+if have_pyside:
+    gui_code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "import gui;"
+        "from PySide6.QtWidgets import QApplication;"
+        "app = QApplication([]);"
+        "win = gui.Window();"
+        "assert win.panel.counts.get('KEY_SPACE') == 10, 'panel missing fixture counts';"
+        "assert 'Mouse' in win.mouse_lbl.text() or 'no mouse data' in win.mouse_lbl.text();"
+        "print('GUI-OK')"
+    )
+    e_gui = env_for_sub()
+    e_gui["QT_QPA_PLATFORM"] = "offscreen"
+    r = subprocess.run([sys.executable, "-c", gui_code, os.path.join(REPO, "src")],
+                       env=e_gui, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=60)
+    check("GUI-OK" in r.stdout, f"PySide6 GUI instantiates offscreen ({r.stdout.strip()[-200:]})")
+else:
+    print("  skip  PySide6 GUI runtime check (PySide6 not installed)")
+
+# ---------------------------------------------------------------- doctor smoke
+r = subprocess.run([sys.executable, os.path.join(REPO, "src", "doctor.py")],
+                   env=env_for_sub(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   text=True, timeout=20)
+check("no /dev/input/event* nodes visible" in r.stdout and r.returncode == 1,
+      "doctor reports missing device nodes (expected in container) and exits 1")
+
+print(f"\nALL TESTS PASSED ({PASS} checks)")

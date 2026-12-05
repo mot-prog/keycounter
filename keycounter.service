@@ -1,0 +1,12 @@
+[Unit]
+Description=keycounter — lifetime per-key statistics daemon (evdev)
+Documentation=file://%h/Documents/dsh_default/keyboard_memory_script/README.md
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/keycounter/daemon.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
