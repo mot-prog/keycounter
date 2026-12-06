@@ -35,7 +35,7 @@ jobs:
     steps:
       - name: Bootstrap Arch (git, python, python-evdev via pacman)
         run: pacman -Syu --noconfirm --needed git python python-evdev
-      - name: Checkout (manual: checkout@v4 needs git, not in Arch base image)
+      - name: "Checkout (manual — checkout@v4 needs git, absent from the Arch base image)"
         run: |
           git clone --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --depth=1 origin "${GITHUB_SHA}"
