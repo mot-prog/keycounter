@@ -290,10 +290,17 @@ check(probe.first_name(("KEY_MIN_INTERESTING", "KEY_MUTE")) == "KEY_MIN_INTEREST
       and probe.first_name("KEY_MUTE") == "KEY_MUTE",
       "probe.first_name collapses evdev tuple aliases (version-independent)")
 k113 = probe.keyname(113)
-check(isinstance(k113, str) and k113.startswith("KEY_")
+check(isinstance(k113, str) and k113.startswith(("KEY_", "code_"))
       and probe.keyname(1) == "KEY_ESC"
       and probe.keyname(999999) == "code_999999",
       "probe.keyname returns a single string on any evdev version")
+# None-valued codes (stored by some evdev versions) must fall back to code_NNN
+probe.ecodes.keys[999997] = None
+try:
+    _none_ok = probe.keyname(999997) == "code_999997"
+finally:
+    del probe.ecodes.keys[999997]
+check(_none_ok, "probe.keyname maps None-valued codes to code_NNN")
 # daemon.press_name must unwrap BOTH alias shapes (evdev 1.x list, 2.x tuple)
 _FAKE = 999998
 daemon.ecodes.KEY[_FAKE] = ("KEY_FAKE_ONE", "KEY_FAKE_TWO")

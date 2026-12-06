@@ -27,7 +27,12 @@ def first_name(name):
 
 
 def keyname(code):
-    return first_name(ecodes.keys.get(code, f"code_{code}"))
+    n = ecodes.keys.get(code)
+    if n is None:
+        # some evdev versions store None for unassigned codes — .get's default
+        # never fires because the key EXISTS with a None value
+        return f"code_{code}"
+    return first_name(n)
 
 
 def main():
