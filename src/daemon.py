@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timezone
 from selectors import DefaultSelector, EVENT_READ
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 DB_VERSION = 2  # v2 shape = keys + buttons + wheel + travel_px
 
 try:

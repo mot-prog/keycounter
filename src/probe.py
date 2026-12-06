@@ -20,6 +20,12 @@ except ImportError:
     sys.exit(1)
 
 
+def keyname(code):
+    """evdev >= 2 maps some codes to a TUPLE of alias names — take the first."""
+    n = ecodes.keys.get(code, f"code_{code}")
+    return n[0] if isinstance(n, tuple) else n
+
+
 def main():
     dur = 20.0
     if len(sys.argv) > 1:
@@ -41,7 +47,7 @@ def main():
           f"(only EV_KEY lines are printed)")
     for d in devs:
         caps = d.capabilities().get(ecodes.EV_KEY, [])
-        names = {ecodes.keys.get(c, str(c)) for c in caps}
+        names = {keyname(c if not isinstance(c, tuple) else c[0]) for c in caps}
         if any(n.startswith("KEY_FN") for n in names):
             print(f"  note: {d.name!r} advertises KEY_FN capability")
     end = time.monotonic() + dur
@@ -53,7 +59,7 @@ def main():
                     for ev in d.read():
                         if ev.type != ecodes.EV_KEY:
                             continue
-                        name = ecodes.keys.get(ev.code, f"code_{ev.code}")
+                        name = keyname(ev.code)
                         print(f"{time.strftime('%H:%M:%S')} {d.name[:26]:26} "
                               f"{name} value={ev.value}")
                         seen += 1

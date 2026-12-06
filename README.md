@@ -1,8 +1,21 @@
 # keycounter
 
+![Platform](https://img.shields.io/badge/platform-Arch%20Linux%20%C2%B7%20Wayland-fcc731?logo=archlinux&logoColor=black)
+![Input backend](https://img.shields.io/badge/input-evdev%20%2Fdev%2Finput-4a86c8?logo=linux&logoColor=white)
+![Display](https://img.shields.io/badge/display-AZERTY%20ISO--105-6f42c1)
+![Python](https://img.shields.io/badge/python-3.9%2B-blue?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Keystrokes stored](https://img.shields.io/badge/keystrokes%20stored-individual%20key%20totals-red)
+
 Lifetime keystroke **and mouse** statistics for Arch Linux / Wayland (Sway).
 Wayland isolates client input, so a small daemon reads the kernel `evdev` nodes
 (`/dev/input/event*`) directly and keeps **lifetime totals** in persistent XDG storage.
+
+It counts **how often each key is pressed** (and mouse buttons, wheel and travel
+distance) — never which characters you typed, never the focused window, never a
+key sequence. The store is a plain JSON file you own; there is no network I/O.
+Keycap labels are AZERTY (the ISO-105 matrix names them, so QWERTY users still
+get every key counted — only the printed letters differ).
 
 ```
 src/daemon.py      keycounterd — evdev reader + durable JSON store (systemd --user)
