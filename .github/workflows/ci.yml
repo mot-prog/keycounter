@@ -4,8 +4,8 @@ on:
   pull_request:
 
 jobs:
-  tests:
-    runs-on: ubuntu-latest
+  python-matrix:
+    runs-on: ubuntu-24.04   # pinned: ubuntu-latest dropped Python 3.9 (image drift)
     strategy:
       fail-fast: false
       matrix:
@@ -19,3 +19,26 @@ jobs:
         run: pip install evdev
       - name: Offline test suite (no /dev/input needed)
         run: python3 tests/test_keycounter.py
+
+  arch:
+    # Real Arch userland: pacman python-evdev + rolling CPython, like the target host.
+    # (GitHub has no Arch-hosted runner; an Arch *container* is the genuine option.)
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+      options: --user root
+    env:
+      # base image lacks git/python; bootstrap before checkout can use git
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: "safe.directory"
+      GIT_CONFIG_VALUE_0: "*"
+    steps:
+      - name: Bootstrap Arch (git, python, python-evdev via pacman)
+        run: pacman -Syu --noconfirm --needed git python python-evdev
+      - name: Checkout (manual: checkout@v4 needs git, not in Arch base image)
+        run: |
+          git clone --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+      - name: Offline test suite on Arch
+        run: python tests/test_keycounter.py
