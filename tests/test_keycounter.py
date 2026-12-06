@@ -287,8 +287,10 @@ sys.path.insert(0, os.path.join(REPO, "src"))
 import probe  # noqa: E402
 import daemon  # noqa: E402
 check(probe.first_name(("KEY_MIN_INTERESTING", "KEY_MUTE")) == "KEY_MIN_INTERESTING"
-      and probe.first_name("KEY_MUTE") == "KEY_MUTE",
-      "probe.first_name collapses evdev tuple aliases (version-independent)")
+      and probe.first_name(["KEY_MIN_INTERESTING", "KEY_MUTE"]) == "KEY_MIN_INTERESTING"
+      and probe.first_name("KEY_MUTE") == "KEY_MUTE"
+      and probe.first_name([]) is None,
+      "probe.first_name collapses evdev tuple AND list aliases (version-independent)")
 k113 = probe.keyname(113)
 check(isinstance(k113, str) and k113.startswith(("KEY_", "code_"))
       and probe.keyname(1) == "KEY_ESC"

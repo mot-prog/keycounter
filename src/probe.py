@@ -21,18 +21,19 @@ except ImportError:
 
 
 def first_name(name):
-    """evdev >= 2 maps some codes to a TUPLE of alias names — take the first.
-    (evdev 1.x, e.g. Debian's python3-evdev, yields a plain string.)"""
-    return name[0] if isinstance(name, tuple) else name
+    """evdev aliases some codes to a list (1.x) or tuple (>= 2.0) of names —
+    take the first. Plain strings pass through."""
+    if isinstance(name, (list, tuple)):
+        return name[0] if name else None
+    return name
 
 
 def keyname(code):
-    n = ecodes.keys.get(code)
-    if n is None:
-        # some evdev versions store None for unassigned codes — .get's default
-        # never fires because the key EXISTS with a None value
+    n = first_name(ecodes.keys.get(code))
+    if not isinstance(n, str):
+        # missing key, a None entry (some evdev versions), or an empty alias list
         return f"code_{code}"
-    return first_name(n)
+    return n
 
 
 def main():
