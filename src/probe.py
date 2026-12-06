@@ -20,10 +20,14 @@ except ImportError:
     sys.exit(1)
 
 
+def first_name(name):
+    """evdev >= 2 maps some codes to a TUPLE of alias names — take the first.
+    (evdev 1.x, e.g. Debian's python3-evdev, yields a plain string.)"""
+    return name[0] if isinstance(name, tuple) else name
+
+
 def keyname(code):
-    """evdev >= 2 maps some codes to a TUPLE of alias names — take the first."""
-    n = ecodes.keys.get(code, f"code_{code}")
-    return n[0] if isinstance(n, tuple) else n
+    return first_name(ecodes.keys.get(code, f"code_{code}"))
 
 
 def main():

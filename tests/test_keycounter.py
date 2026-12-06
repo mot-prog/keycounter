@@ -280,14 +280,30 @@ r = subprocess.run([sys.executable, os.path.join(REPO, "src", "probe.py"), "0.1"
 check(r.returncode in (0, 2) and ("No readable" in r.stdout or "Probing" in r.stdout),
       "probe.py degrades gracefully without readable /dev/input")
 
-# probe.keyname must survive evdev>=2 tuple aliases (KEY_MUTE etc.) — m00796 crash
+# probe.keyname must survive evdev>=2 tuple aliases (KEY_MUTE etc.) — m00796 crash.
+# Assert BEHAVIOR, not one evdev version's preferred alias name: Debian's
+# python3-evdev 1.x says "KEY_MUTE", evdev>=2.0 says ("KEY_MIN_INTERESTING","KEY_MUTE").
 sys.path.insert(0, os.path.join(REPO, "src"))
 import probe  # noqa: E402
-check(probe.keyname(113) == "KEY_MIN_INTERESTING"
-      and probe.keyname(152) == "KEY_COFFEE"
+import daemon  # noqa: E402
+check(probe.first_name(("KEY_MIN_INTERESTING", "KEY_MUTE")) == "KEY_MIN_INTERESTING"
+      and probe.first_name("KEY_MUTE") == "KEY_MUTE",
+      "probe.first_name collapses evdev tuple aliases (version-independent)")
+k113 = probe.keyname(113)
+check(isinstance(k113, str) and k113.startswith("KEY_")
       and probe.keyname(1) == "KEY_ESC"
       and probe.keyname(999999) == "code_999999",
-      "probe.keyname resolves evdev tuple aliases to a single string")
+      "probe.keyname returns a single string on any evdev version")
+# daemon.press_name must unwrap BOTH alias shapes (evdev 1.x list, 2.x tuple)
+_FAKE = 999998
+daemon.ecodes.KEY[_FAKE] = ("KEY_FAKE_ONE", "KEY_FAKE_TWO")
+try:
+    _fake_ok = daemon.press_name(_FAKE) == "KEY_FAKE_ONE"
+finally:
+    del daemon.ecodes.KEY[_FAKE]
+check(_fake_ok and daemon.press_name(1) == "KEY_ESC"
+      and daemon.press_name(999999) is None,
+      "daemon.press_name unwraps list AND tuple aliases (evdev 1.x/2.x)")
 sys.path.pop(0)
 
 # ---------------------------------------------------------------- GUI smoke

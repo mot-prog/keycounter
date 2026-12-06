@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timezone
 from selectors import DefaultSelector, EVENT_READ
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 DB_VERSION = 2  # v2 shape = keys + buttons + wheel + travel_px
 
 try:
@@ -277,7 +277,8 @@ def device_kind(dev):
 def press_name(code):
     """Human-readable KEY_* name for an evdev code, or None."""
     name = ecodes.KEY.get(code)
-    if isinstance(name, list):
+    if isinstance(name, (list, tuple)):
+        # evdev 1.x uses lists, evdev >= 2.0 tuples for aliased codes (113, 152, ...)
         name = name[0] if name else None
     if name and name.startswith("KEY_"):
         return name

@@ -65,9 +65,4 @@ jobs:
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
       - name: Offline test suite on Debian
-        run: |
-          set +e
-          python3 tests/test_keycounter.py > out.txt 2>&1; rc=$?
-          echo "::error title=SUITEFAIL::$(tail -c 1400 out.txt | base64 -w0)"
-          cat out.txt
-          exit $rc
+        run: python3 tests/test_keycounter.py
