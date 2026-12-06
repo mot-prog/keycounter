@@ -4,6 +4,7 @@
 ![Input backend](https://img.shields.io/badge/input-evdev%20%2Fdev%2Finput-4a86c8?logo=linux&logoColor=white)
 ![Display](https://img.shields.io/badge/display-AZERTY%20ISO--105-6f42c1)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue?logo=python&logoColor=white)
+![CI](https://img.shields.io/github/actions/workflow/status/OWNER/keycounter/ci.yml?branch=main&label=tests)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Keystrokes stored](https://img.shields.io/badge/keystrokes%20stored-individual%20key%20totals-red)
 
