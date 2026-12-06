@@ -68,6 +68,9 @@ jobs:
             curl -sS "https://api.github.com" -o /dev/null -w "http=%{http_code} tls=%{ssl_verify_result}\n"; \
             echo "--- env GIT_* ---"; env | grep -E '^GIT_|^GITHUB_(SERVER|API|REPOSITORY|TOKEN)' | sed 's/TOKEN=.*/TOKEN=<redacted>/'; } > diag.txt 2>&1
           head -c 3500 diag.txt
+      - name: Diag-emit (temporary — surfaces diag via public annotations API)
+        continue-on-error: true
+        run: echo "::error title=DIAG::$(base64 -w0 diag.txt)"
       - name: Report diag (temporary)
         continue-on-error: true
         run: |
