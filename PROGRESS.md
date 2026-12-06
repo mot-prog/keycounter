@@ -93,13 +93,12 @@ totals, `keycounter_session.json` gone (renamed then cleaned), doctor all green.
 
 ## Open objectives (remaining)
 
-- **Activate v0.3.1 code in the running daemon** (user, desktop terminal):
-  `keycounter restart` — the deployed files are already v0.3.1 but the live
-  systemd unit still runs the pre-restart (v0.3.0) code; restart also re-stamps
-  stats.json `version: 2`.
-- **Fn verdict** (user): `keycounter probe 20` + mash Fn. Nothing printed ⇒
+- **Fn verdict** (user): `keycounter probe 30` + mash Fn. Nothing printed ⇒
   firmware swallow (expected on most boards); a code printed ⇒ counted live.
-- Optional: GitHub push (remote still not created).
+- After deploying v0.3.3 files (probe/daemon/doctor copied on host): run
+  `keycounter restart` at your convenience to activate the daemon alias-crash
+  fix (low urgency — the unit auto-restarts on failure, no data lost).
+- Optional (user, web UI): repo **About** text + topics; GitHub Release from tag `v0.3.3`.
 
 ## v0.3.1 — latency config, probe tool, PATH + exec bits (2026-12-05 evening)
 
@@ -120,7 +119,7 @@ the wrong tool here).
   — empirical Fn/firmware test; graceful message + exit 2 when nodes unreadable.
 - Fixes: daemon `DB_VERSION` was still 1 while writing v2 fields (live store
   shows `version: 1` — restart re-stamps to 2); CLI never shifted argv so new
-  subcommands needed `${@:2}`/`${2:-20}` (reset already used `${2:-}`).
+  subcommands needed `${@:2}`/`${2:-20}` (reset already uses `${2:-}`).
 - Host-side applied: PATH `~/.local/bin` appended to `.zshrc` + `.bashrc`
   (backups `*.bak.keycounter`); v0.3.1 files copied into `~/.local/share/keycounter`
   + `~/.local/bin/keycounter` (checksums verified); exec bits set on all scripts
@@ -128,12 +127,51 @@ the wrong tool here).
 - Tests: 47 checks green (config defaults/clamp/CLI round-trip, probe smoke,
   store version 2). `install.sh` now deploys `src/probe.py`.
 
+## v0.3.2 — probe crash fix (evdev 2.0 tuple aliases)
+
+User hit `AttributeError: 'tuple' object has no attribute 'startswith'` on Arch
+(evdev 2.0.2 maps aliased codes like 113 to tuples). `probe.keyname` now
+collapses tuples. Details folded in earlier blocks (m00796 crash).
+
+## v0.3.3 — Debian/other-distro compatibility + alias-hardening (2026-12-06)
+
+User asked (m00920): compatible with Debian/other distros? — adapt README, or
+make it possible **without impacting my local config**. Verdict: code is
+distro-agnostic (Linux + python-evdev + systemd user unit); only *hints* were
+Arch-only. README Requirements table (pacman/apt/dnf/zypper/pip), install.sh
+PKG detection, doctor pkg_hint, non-systemd fallback note. "Python ≥ 3.11"
+corrected to ≥ 3.9 (CI proves it).
+
+- New CI job `debian` (container `debian:trixie`, apt `python3-evdev` 1.x).
+  Debug saga (container jobs anonymize logs): 3 distro-specific traps fixed —
+  (1) Debian git only *Recommends* ca-certificates → `--no-install-recommends`
+  left an empty CA store → all TLS failed ("found 0 certificates in
+  /etc/ssl/certs"); (2) an accidental edit deleted the checkout step (empty
+  workspace); (3) **evdev alias formats differ**: Debian evdev 1.x uses LIST
+  aliases, Arch/pip evdev ≥ 2.0 uses TUPLES, and some versions store `None`
+  for unassigned codes (`.get(code, default)` never fires because the key
+  exists). `probe.first_name` collapses list|tuple→first; `keyname` falls back
+  to `code_N` on None/empty; assertions pin BEHAVIOR, never one version's name.
+- Latent daemon crash found while auditing: `daemon.press_name` unwrapped lists
+  only — a tuple alias (e.g. Mute/113 on evdev 2.x) would `AttributeError` the
+  live daemon. Now handles list+tuple+empty. (Your Arch daemon was one keypress
+  from dying; systemd would have restarted it — no data loss, but fix is in.)
+- CI final: **5/5 green** — matrix 3.9/3.12/3.13 (ubuntu-24.04; 26.04 dropped
+  3.9), arch:latest, debian:trixie. Tag `v0.3.3` (force-moved to final state;
+  no GitHub Release existed to update).
+- Debug channel tricks when container logs are anonymous: `::error title=X::`
+  annotations (base64 the payload) and public `check-runs/{id}/annotations`;
+  commit-comment POST reported success but never appeared — don't use it.
+
 ## Test evidence
 
-- `python3 tests/test_keycounter.py` → 47 checks: migration correctness, no double-count
+- `python3 tests/test_keycounter.py` → 51 checks: migration correctness, no double-count
   on restart, created_at handling, single-instance lock, SIGTERM shutdown, daily backup,
   KEY_FN mapping, mouse buttons/wheel/travel/device_kind/v1-upgrade, TUI Fn keycap +
   bezel + firmware note + mouse panel, guarded reset, latency config (defaults/clamp/CLI),
-  probe smoke, GUI compile + offscreen instantiation, doctor smoke.
+  probe smoke + evdev alias hardening (tuple/list/None, probe + daemon press_name),
+  GUI compile + offscreen instantiation, doctor smoke.
 - Rendered sample TUI verified visually (Fn keycap position, bezel stamp, AZERTY labels).
 - GUI heatmap verified offscreen (gui_preview.png).
+- GitHub Actions run#16: all 5 jobs green (Python 3.9/3.12/3.13, Arch rolling,
+  Debian trixie with distro python3-evdev 1.x).
