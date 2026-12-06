@@ -56,6 +56,30 @@ jobs:
     steps:
       - name: Bootstrap Debian (git, python3, python3-evdev via apt)
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git python3 python3-evdev
+      - name: Diag (temporary — post container network/git self-test as commit comment)
+        continue-on-error: true
+        run: |
+          set +e
+          { echo "git: $(git --version)"; \
+            echo "--- git ls-remote ---"; \
+            GIT_CURL_VERBOSE=0 git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" HEAD; \
+            echo "rc=$?"; \
+            echo "--- curl api.github.com ---"; \
+            curl -sS "https://api.github.com" -o /dev/null -w "http=%{http_code} tls=%{ssl_verify_result}\n"; \
+            echo "--- env GIT_* ---"; env | grep -E '^GIT_|^GITHUB_(SERVER|API|REPOSITORY|TOKEN)' | sed 's/TOKEN=.*/TOKEN=<redacted>/'; } > diag.txt 2>&1
+          head -c 3500 diag.txt
+      - name: Report diag (temporary)
+        continue-on-error: true
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          body = open("diag.txt").read()
+          url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{os.environ['GITHUB_SHA']}/comments"
+          req = urllib.request.Request(url, data=json.dumps({"body": "debian container diag:\n```\n" + body + "\n```"}).encode(),
+              headers={"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+                       "Content-Type": "application/json", "User-Agent": "ci-diag"})
+          print("comment posted:", urllib.request.urlopen(req, timeout=20).status)
+          EOF
       - uses: actions/checkout@v4   # git now present, and Debian has the action's node deps
       - name: Offline test suite on Debian
         run: python3 tests/test_keycounter.py
