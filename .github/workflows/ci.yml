@@ -42,3 +42,24 @@ jobs:
           git checkout "${GITHUB_SHA}"
       - name: Offline test suite on Arch
         run: python tests/test_keycounter.py
+
+  debian:
+    # Second real distro: Debian testing (apt python3-evdev), proving the
+    # code is not Arch-specific.
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: "safe.directory"
+      GIT_CONFIG_VALUE_0: "*"
+    steps:
+      - name: Bootstrap Debian (git, python3, python3-evdev via apt)
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git python3 python3-evdev
+      - name: "Checkout (manual, same reason as the Arch job)"
+        run: |
+          git clone --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+      - name: Offline test suite on Debian
+        run: python3 tests/test_keycounter.py

@@ -17,6 +17,20 @@ LEGACY_CLI="$BIN/keycounter.py"
 STATS="$SHARE/stats.json"
 
 echo "== keycounter install (repo: $REPO)"
+
+# Distro-aware package hints (cosmetic; this installer itself needs no OS-specific tool)
+if command -v pacman >/dev/null 2>&1; then
+  PKG_INSTALL="sudo pacman -S"; PYSIDE_PKG="python-pyside6"
+elif command -v apt-get >/dev/null 2>&1; then
+  PKG_INSTALL="sudo apt-get install"; PYSIDE_PKG="python3-pyside6"
+elif command -v dnf >/dev/null 2>&1; then
+  PKG_INSTALL="sudo dnf install"; PYSIDE_PKG="python3-pyside6"
+elif command -v zypper >/dev/null 2>&1; then
+  PKG_INSTALL="sudo zypper install"; PYSIDE_PKG="python3-pyside6"
+else
+  PKG_INSTALL="pip install --user"; PYSIDE_PKG="PySide6"
+fi
+
 mkdir -p "$SHARE" "$BIN" "$UNIT_DIR"
 
 cp "$REPO/src/daemon.py"   "$SHARE/daemon.py"
@@ -34,7 +48,7 @@ if python3 -c "import PySide6" >/dev/null 2>&1; then
   sed "s|%h|$HOME|g" "$REPO/keycounter.desktop" > "$HOME/.local/share/applications/keycounter.desktop"
   echo "   GUI launcher installed (keycounter gui / app menu entry)."
 else
-  echo "   PySide6 not found — GUI skipped (optional: sudo pacman -S python-pyside6)."
+  echo "   PySide6 not found — GUI skipped (optional: $PKG_INSTALL $PYSIDE_PKG)."
 fi
 echo "   files deployed."
 

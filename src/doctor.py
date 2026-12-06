@@ -54,6 +54,20 @@ def runtime_dir():
     return rd if rd and os.path.isdir(rd) else "/tmp"
 
 
+def pkg_hint(arch_name, deb_name):
+    """Install hint matching the distro's package manager (display only)."""
+    import shutil
+    if shutil.which("pacman"):
+        return f"sudo pacman -S {arch_name}"
+    if shutil.which("apt-get"):
+        return f"sudo apt-get install {deb_name}"
+    if shutil.which("dnf"):
+        return f"sudo dnf install {deb_name}"
+    if shutil.which("zypper"):
+        return f"sudo zypper install {deb_name}"
+    return "pip install --user (name may vary)"
+
+
 def check_python_evdev():
     head("Python / evdev")
     ok(f"python {sys.version.split()[0]}")
@@ -61,7 +75,7 @@ def check_python_evdev():
         import evdev
         ok(f"python-evdev importable ({getattr(evdev, '__version__', 'version unknown')})")
     except ImportError:
-        fail("python-evdev NOT installed — `sudo pacman -S python-evdev` or `pip install evdev`")
+        fail(f"python-evdev NOT installed — `{pkg_hint('python-evdev', 'python3-evdev')}` or `pip install --user evdev`")
         return False
     try:
         import pyudev  # noqa: F401

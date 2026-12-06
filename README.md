@@ -1,6 +1,6 @@
 # keycounter
 
-![Platform](https://img.shields.io/badge/platform-Arch%20Linux%20%C2%B7%20Wayland-fcc731?logo=archlinux&logoColor=black)
+![Platform](https://img.shields.io/badge/platform-Linux%20(arch%20%C2%B7%20debian%20tested%20in%20CI)-fcc731?logo=linux&logoColor=black)
 ![Input backend](https://img.shields.io/badge/input-evdev%20%2Fdev%2Finput-4a86c8?logo=linux&logoColor=white)
 ![Display](https://img.shields.io/badge/display-AZERTY%20ISO--105-6f42c1)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue?logo=python&logoColor=white)
@@ -34,11 +34,27 @@ tests/             offline tests (no /dev/input needed)
 
 ## Requirements
 
-- Arch Linux, Python ≥ 3.11 with `python-evdev` (`sudo pacman -S python-evdev`)
+Works on **any Linux with systemd** — developed on Arch, also tested in CI on
+Debian. Only the package names change:
+
+| Distro | evdev | PySide6 (optional GUI) |
+|---|---|---|
+| Arch | `sudo pacman -S python-evdev` | `python-pyside6` |
+| Debian / Ubuntu | `sudo apt-get install python3-evdev` | `python3-pyside6` (bookworm+) |
+| Fedora | `sudo dnf install python3-evdev` | `python3-pyside6` |
+| openSUSE | `sudo zypper install python3-evdev` | `python3-pyside6` |
+| any (fallback) | `pip install --user evdev PySide6` | |
+
+- Python ≥ 3.9 (CI tests 3.9 → 3.13 and rolling Arch/Debian).
 - Your user in the `input` group (`sudo usermod -aG input "$USER"`) **plus a full
   logout/login afterwards** — group membership only becomes active in new login
   sessions, and the `systemd --user` daemon inherits the groups of the user manager.
-- Optional GUI: `python-pyside6` (`sudo pacman -S python-pyside6`, or `pip install PySide6`).
+  The `input` group exists on all systemd distros; it's created by udev.
+- **Non-systemd** (Alpine/OpenRC, GUI-void, sysvinit): everything still works —
+  skip the unit and run the daemon yourself:
+  `python3 ~/.local/share/keycounter/daemon.py &` (e.g. from your display manager's
+  autostart or an OpenRC script). `keycounter show/watch/probe/gui` don't care how
+  the daemon was started; only `start/stop/restart/status` are systemctl wrappers.
 
 ## Install / update
 
