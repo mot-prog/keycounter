@@ -59,5 +59,10 @@ jobs:
         # --no-install-recommends the CA store stays empty and every TLS call
         # fails ("server certificate verification failed"). Install it explicitly.
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates git python3 python3-evdev
+      - name: "Checkout (manual — same pattern as the Arch job)"
+        run: |
+          git clone --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
       - name: Offline test suite on Debian
         run: python3 tests/test_keycounter.py
