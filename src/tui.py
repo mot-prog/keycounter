@@ -4,6 +4,11 @@
 Layout note: the key immediately right of AltGr is mapped to KEY_FN ("Fn").
 On most keyboards Fn is handled by the embedded controller and emits no event
 (or KEY_FN 0x1d0); the keycap then shows 0 with a small hardware note.
+
+Watch mode (v0.3.5+) is event-driven: an inotify watch on the store directory
+redraws as soon as the daemon flushes, and the daemon's press socket flashes
+the pressed keycap immediately. Idle cost is a blocking select (0% CPU); when
+inotify or the press socket is unavailable it falls back to plain polling.
 """
 
 import json
@@ -37,6 +42,54 @@ CONFIG_FILE = os.path.join(
     "keycounter", "config.json")
 CONFIG_LIMITS = {"flush_seconds": (0.1, 30.0), "watch_seconds": (0.2, 30.0)}
 CONFIG_DEFAULTS = {"flush_seconds": 0.5, "watch_seconds": 0.5}
+
+# Press-flash feedback (mirrors gui.py FLASH_S): the pressed cap stays lit
+# this long after a press notification arrives over the press socket.
+FLASH_S = 0.25
+FLASH_HI = "\033[1;97m"  # bold bright white: distinct from every heat tier
+
+
+def press_socket_path():
+    """Same path the daemon binds and the GUI connects to."""
+    rd = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rd, "keycounter_press.sock")
+
+
+def _inotify_watch(directory):
+    """inotify watch on the store directory (the daemon writes tmp + rename,
+    so IN_MOVED_TO matters as much as IN_CLOSE_WRITE). Best effort: returns
+    None when unavailable and the caller falls back to polling."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = libc.inotify_init1(os.O_RDONLY | os.O_NONBLOCK)
+        if fd < 0:
+            return None
+        mask = 0x00000008 | 0x00000080  # IN_CLOSE_WRITE | IN_MOVED_TO
+        if libc.inotify_add_watch(fd, directory.encode("utf-8"), mask) < 0:
+            os.close(fd)
+            return None
+        return fd
+    except (OSError, ValueError):
+        return None
+
+
+def _drain_ino(fd):
+    while True:
+        try:
+            if not os.read(fd, 65536):
+                break
+        except (BlockingIOError, InterruptedError, OSError):
+            break
+
+
+def _store_sig():
+    """Cheap change detector for the store file (mtime + size)."""
+    try:
+        st = os.stat(DB_FILE)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def read_app_config():
@@ -263,7 +316,7 @@ def fmt_count(val, width):
     return text.rjust(width)[:width]
 
 
-def render_row(row, counts, max_count):
+def render_row(row, counts, max_count, flash=None):
     top = []
     mid1 = []
     mid2 = []
@@ -277,7 +330,7 @@ def render_row(row, counts, max_count):
             bot.append(spacer)
             continue
         val = counts.get(code, 0)
-        color = heat_color(val, max_count)
+        color = FLASH_HI if (flash and code in flash) else heat_color(val, max_count)
         lbl = label.ljust(width)[:width]
         cnt = fmt_count(val, width)
         top.append(f"{color}┌{'─' * width}┐{RESET}")
@@ -369,7 +422,7 @@ def mouse_widget(mouse, width):
     return boxed_block(rows, width, "Mouse")
 
 
-def render():
+def render(flash_codes=None):
     counts, created, source, mouse = load_stats()
     counts = {str(k): int(v) for k, v in counts.items() if str(v).lstrip("-").isdigit()}
     total = sum(counts.values())
@@ -387,21 +440,21 @@ def render():
     print()
 
     for idx in range(len(MAIN_ROWS)):
-        m_top, m_m1, m_m2, m_bot = render_row(MAIN_ROWS[idx], counts, max_count)
+        m_top, m_m1, m_m2, m_bot = render_row(MAIN_ROWS[idx], counts, max_count, flash_codes)
         line_top = m_top
         line_m1 = m_m1
         line_m2 = m_m2
         line_bot = m_bot
 
         if show_nav:
-            n_top, n_m1, n_m2, n_bot = render_row(NAV_ROWS[idx], counts, max_count)
+            n_top, n_m1, n_m2, n_bot = render_row(NAV_ROWS[idx], counts, max_count, flash_codes)
             line_top += "  " + n_top
             line_m1 += "  " + n_m1
             line_m2 += "  " + n_m2
             line_bot += "  " + n_bot
 
         if show_num:
-            k_top, k_m1, k_m2, k_bot = render_row(NUM_ROWS[idx], counts, max_count)
+            k_top, k_m1, k_m2, k_bot = render_row(NUM_ROWS[idx], counts, max_count, flash_codes)
             line_top += "  " + k_top
             line_m1 += "  " + k_m1
             line_m2 += "  " + k_m2
@@ -443,18 +496,108 @@ def render():
               f"store automatically when keycounterd starts; run `keycounter doctor`){RESET}")
 
 
+def _watch_loop():
+    """Event-driven redraw loop (v0.3.5+).
+
+    Latency: a press lights its cap up within milliseconds (press socket);
+    the counters themselves refresh within milliseconds of the daemon's
+    atomic flush (inotify) instead of waiting for the next poll tick. The
+    watch_seconds tick remains only as a safety net and to pick up config
+    changes live. Idle CPU is a blocking select; full-screen redraws are
+    skipped when the store signature and flash set are unchanged."""
+    import selectors
+    import socket
+    import time
+
+    sel = selectors.DefaultSelector()
+    flashes = {}  # code -> monotonic expiry
+    state = {"psock": None, "pbuf": b"", "last_connect": 0.0}
+    ino = None
+    try:
+        ino = _inotify_watch(os.path.dirname(DB_FILE))
+        if ino is not None:
+            sel.register(ino, selectors.EVENT_READ)
+    except Exception:
+        ino = None
+
+    def press_connect(now):
+        if now - state["last_connect"] < 5.0:
+            return
+        state["last_connect"] = now
+        path = press_socket_path()
+        if not os.path.exists(path):
+            return
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(path)
+            s.setblocking(False)
+        except OSError:
+            try:
+                s.close()
+            except OSError:
+                pass
+            return
+        state["psock"] = s
+        sel.register(s, selectors.EVENT_READ)
+
+    press_connect(time.monotonic())
+    last_sig = object()
+    last_fset = frozenset()
+    try:
+        while True:
+            now = time.monotonic()
+            press_connect(now)
+            flashes = {c: e for c, e in flashes.items() if e > now}
+            timeout = read_app_config()["watch_seconds"]
+            if flashes:
+                timeout = min(timeout, max(0.02, min(flashes.values()) - now))
+            forced = False
+            events = sel.select(timeout) if sel.get_map() else []
+            if not events and not sel.get_map():
+                time.sleep(timeout)
+            for key, _ in events:
+                if ino is not None and key.fileobj is ino:
+                    _drain_ino(ino)
+                    forced = True
+                elif state["psock"] is not None and key.fileobj is state["psock"]:
+                    data = state["psock"].recv(65536)
+                    if not data:
+                        sel.unregister(state["psock"])
+                        state["psock"].close()
+                        state["psock"] = None
+                        state["pbuf"] = b""
+                    else:
+                        state["pbuf"] += data
+                        while b"\n" in state["pbuf"]:
+                            line, state["pbuf"] = state["pbuf"].split(b"\n", 1)
+                            name = line.decode("utf-8", "replace").strip()
+                            if name:
+                                flashes[name] = time.monotonic() + FLASH_S
+                                forced = True
+            now = time.monotonic()
+            flashes = {c: e for c, e in flashes.items() if e > now}
+            sig = _store_sig()
+            fset = frozenset(flashes)
+            if forced or sig != last_sig or fset != last_fset:
+                sys.stdout.write("\033[H\033[2J")
+                render(flash_codes=fset or None)
+                sys.stdout.flush()
+                last_sig, last_fset = sig, fset
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            if state["psock"] is not None:
+                state["psock"].close()
+            if ino is not None:
+                os.close(ino)
+            sel.close()
+        except OSError:
+            pass
+
+
 if __name__ == "__main__":
     if "--watch" in sys.argv[1:]:
-        # Built-in watch: re-read config every tick, so `keycounter config
-        # watch=0.3` takes effect live (no restart needed).
-        import time
-        try:
-            while True:
-                sys.stdout.write("\033[H\033[2J")
-                render()
-                sys.stdout.flush()
-                time.sleep(read_app_config()["watch_seconds"])
-        except KeyboardInterrupt:
-            pass
+        _watch_loop()
     else:
         render()

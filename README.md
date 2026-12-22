@@ -61,7 +61,7 @@ Debian. Only the package names change:
 ```bash
 bash install.sh          # copies files, enables + restarts the service, migrates old data
 keycounter doctor        # verify everything end-to-end
-keycounter watch         # live TUI (refreshes every 0.5 s by default)
+keycounter watch         # live TUI (event-driven: redraws on change, see Latency)
 ```
 
 If `keycounter` is "command not found", open a **new** terminal (install.sh adds
@@ -78,12 +78,22 @@ is written even then.
 
 Two knobs, tuned live — no code changes, and **RAM usage is identical at every
 setting** (the counter is a fixed-size dictionary; only the disk-flush frequency
-changes, at most ~10 writes/s at the fastest setting):
+changes, at most ~10 writes/s at the fastest setting).
+
+Since v0.3.5 the `watch` TUI is **event-driven**, so its own polling no longer
+adds to the chain: an inotify watch redraws the screen within milliseconds of
+the daemon's atomic flush, and a pressed keycap lights up immediately (press
+socket, below). Remaining press→count latency is just the flush cadence
+(worst case `flush_seconds`, average half of it); press→*which key* feedback is
+instant. Idle cost is lower than polling: a blocking select (0% CPU) and full
+redraws only when something actually changed. When inotify or the press socket
+is unavailable, `watch` falls back to plain `watch_seconds` polling.
 
 - `flush_seconds` (default **0.5**, range 0.1–30): how often the daemon writes
-  the store to disk. Lower = fresher `show`, more fsyncs.
-- `watch_seconds` (default **0.5**, range 0.2–30): refresh period of `watch`
-  and the GUI. `keycounter show` is always direct-from-disk (no refresh lag).
+  the store to disk. Lower = fresher `show`/`watch`/GUI, more fsyncs.
+- `watch_seconds` (default **0.5**, range 0.2–30): refresh period of the GUI;
+  for `watch` it is only a safety-net tick (config is re-read live at every
+  tick). `keycounter show` is always direct-from-disk (no refresh lag).
 
 ```bash
 keycounter config                    # show effective values
@@ -93,13 +103,18 @@ keycounter config flush_seconds=2 watch_seconds=1
 
 Config file: `~/.config/keycounter/config.json` (created on first `config` write).
 
-## Press flash (GUI)
+## Press flash (GUI and TUI watch)
 
 While the GUI window is open, every counted key press pulses its keycap with a
 white ring that fades over ~250 ms, so you can see exactly which key fired in
 real time (the daemon pushes press names live over a unix socket at
 `$XDG_RUNTIME_DIR/keycounter_press.sock`; the GUI reconnects automatically if
 the daemon restarts).
+
+`keycounter watch` does the same in the terminal: the pressed cap renders in
+bold white for ~250 ms while the counters refresh on the daemon's flush (see
+Latency). No daemon-side toggle: both clients are inert whenever they are not
+running.
 
 Cost is negligible by design: with the GUI **closed** the daemon does a single
 empty-dict check per press; with it **open** it adds one non-blocking socket

@@ -213,6 +213,35 @@ Verdict: cheap by design → implemented.
 - NOT pushed yet (user verifies first). Deployed daemon/gui/tui 0.3.5 to
   ~/.local/share/keycounter; host needs `keycounter restart` + GUI reopen.
 
+### v0.3.5 addendum — reconnect fix, honest GUI smoke, event-driven TUI watch
+
+- Reconnect bug (user-verified symptom: flash dead until manual daemon restart
+  after closing/reopening the GUI, m01404): `PressBroadcaster.drop()` called
+  `selector.unregister(ckey)` with the SelectorKey instead of the file object →
+  ValueError swallowed → stale epoll entry kept the closed client's fd → on the
+  next accept the reused fd raised KeyError "already registered" → the fresh
+  connection was closed. Fix: unregister by file object; except widened to
+  (KeyError, ValueError, OSError). Regression test drives a selector loop with
+  two sequential clients through EOF + reconnect.
+- GUI smoke test was a false positive for its entire life: the subprocess
+  program was one physical line (adjacent-string concat, no newlines) →
+  SyntaxError at compile → nothing ran, but the echoed traceback source contains
+  the literal print('GUI-OK') so `"GUI-OK" in stdout` passed. Now multi-line,
+  requires returncode == 0, and runs against a fixture store in a temp
+  XDG_DATA_HOME (env_for_sub pops XDG_DATA_HOME, tests/test_keycounter.py:52-57).
+- TUI latency (user ask m01427/m01488): chain was press → in-memory (instant)
+  → flush ≤ flush_seconds → TUI re-read ≤ watch_seconds: worst ~1 s, average
+  ~0.5 s, and zero press→key-which feedback. `watch` is now event-driven:
+  inotify (IN_CLOSE_WRITE|IN_MOVED_TO, atomic-rewrite aware) on the store dir
+  redraws within ms of the daemon flush; the same press socket flashes the
+  pressed cap bold-white for 250 ms (FLASH_HI = "\033[1;97m"); watch_seconds
+  demoted to a safety-net tick; idle cost strictly lower than polling (blocking
+  select, redraws only on change). inotify via ctypes (no new deps). Falls back
+  to plain polling when inotify or the socket is unavailable.
+- Tests: 63 checks, incl. two TUI e2e (inotify redraw with a 30 s tick proving
+  event-driven; press-flash through a fake socket server). First e2e run raced
+  process startup → hardened with a 0.4 s settle sleep + stderr capture.
+
 ## Test evidence
 
 - `python3 tests/test_keycounter.py` → 51 checks: migration correctness, no double-count

@@ -325,32 +325,44 @@ try:
 except ImportError:
     have_pyside = False
 if have_pyside:
-    gui_code = (
-        "import sys; sys.path.insert(0, sys.argv[1]);"
-        "import gui;"
-        "from PySide6.QtWidgets import QApplication;"
-        "from PySide6.QtGui import QFont, QFontMetrics;"
-        "app = QApplication([]);"
-        "font_for = lambda s: QFont('DejaVu Sans Mono', s, QFont.Weight.Bold);"
-        "for v in (22194, 10530, 9923, 11152, 123456, 1300000, 452, 58, 1046):"
-        "    t, f = gui.count_label(v, 22, font_for);"
-        "    assert QFontMetrics(f).horizontalAdvance(t) <= 22, ('clip!', v, t);"
-        "win = gui.Window();"
-        "assert win.panel.counts.get('KEY_SPACE') == 10, 'panel missing fixture counts';"
-        "assert 'Mouse' in win.mouse_lbl.text() or 'no mouse data' in win.mouse_lbl.text();"
-        "assert gui.compact_count(1000) == '1k' and gui.compact_count(6452) == '6.5k'"
-        "       and gui.compact_count(22194) == '22.2k' and gui.compact_count(22194, False) == '22k'"
-        "       and gui.compact_count(9923) == '9.9k' and gui.compact_count(999) == '999'"
-        "       and gui.compact_count(1300000) == '1.3M' and gui.compact_count(2000000) == '2M';"
-        "assert gui.count_label(10530, 22, font_for)[0] in ('10.5k', '10k');"
-        "print('GUI-OK')"
-    )
+    # Fixture store so the smoke test asserts against known counts instead of
+    # whatever lifetime data happens to live in the developer's home.
+    _gdir = tempfile.mkdtemp()
+    os.makedirs(os.path.join(_gdir, "keycounter"))
+    with open(os.path.join(_gdir, "keycounter", "stats.json"), "w", encoding="utf-8") as _gf:
+        json.dump({"keys": {"KEY_SPACE": 10, "KEY_A": 5, "KEY_Z": 2},
+                   "created_at": None, "buttons": {}, "wheel": {}, "travel_px": 0}, _gf)
+    # Multi-line program: a single-line -c body with a `for` in the middle of a
+    # semicolon chain is a SyntaxError, and the traceback echoes the source
+    # line (including print('GUI-OK')), which made the old check pass falsely.
+    gui_code = "\n".join([
+        "import sys; sys.path.insert(0, sys.argv[1]);",
+        "import gui;",
+        "from PySide6.QtWidgets import QApplication;",
+        "from PySide6.QtGui import QFont, QFontMetrics;",
+        "app = QApplication([]);",
+        "font_for = lambda s: QFont('DejaVu Sans Mono', s, QFont.Weight.Bold);",
+        "for v in (22194, 10530, 9923, 11152, 123456, 1300000, 452, 58, 1046):",
+        "    t, f = gui.count_label(v, 22, font_for);",
+        "    assert QFontMetrics(f).horizontalAdvance(t) <= 22, ('clip!', v, t);",
+        "win = gui.Window();",
+        "assert win.panel.counts.get('KEY_SPACE') == 10, 'panel missing fixture counts';",
+        "assert 'Mouse' in win.mouse_lbl.text() or 'no mouse data' in win.mouse_lbl.text();",
+        "assert (gui.compact_count(1000) == '1k' and gui.compact_count(6452) == '6.5k'",
+        "        and gui.compact_count(22194) == '22.2k' and gui.compact_count(22194, False) == '22k'",
+        "        and gui.compact_count(9923) == '9.9k' and gui.compact_count(999) == '999'",
+        "        and gui.compact_count(1300000) == '1.3M' and gui.compact_count(2000000) == '2M');",
+        "assert gui.count_label(10530, 22, font_for)[0] in ('10.5k', '10k');",
+        "print('GUI-OK')",
+    ])
     e_gui = env_for_sub()
     e_gui["QT_QPA_PLATFORM"] = "offscreen"
+    e_gui["XDG_DATA_HOME"] = _gdir
     r = subprocess.run([sys.executable, "-c", gui_code, os.path.join(REPO, "src")],
                        env=e_gui, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, timeout=60)
-    check("GUI-OK" in r.stdout, f"PySide6 GUI instantiates offscreen ({r.stdout.strip()[-200:]})")
+    check(r.returncode == 0 and "GUI-OK" in r.stdout,
+          f"PySide6 GUI instantiates offscreen against fixture store ({r.stdout.strip()[-200:]})")
 else:
     print("  skip  PySide6 GUI runtime check (PySide6 not installed)")
 
@@ -375,6 +387,19 @@ _c.close()
 for _n in ("KEY_B", "KEY_C", "KEY_D"):
     _bc.broadcast(_n)  # send to a closed peer errors; client must be dropped
 check(not _bc.clients, "dead client dropped on send error (daemon never crashes)")
+# Regression (v0.3.5 reconnect bug): after a client EOFs or is dropped, its
+# fd gets reused by the next connection. A stale epoll entry used to make
+# register() raise KeyError, silently killing the fresh client — the GUI
+# flash died after every GUI close until the daemon was restarted.
+for _key, _ in _sel.select(1.0):
+    _bc.handle_key(_key)  # drain any pending EOF event for the closed client
+_c3 = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+_c3.connect(_bpath)
+_bc.accept_pending()
+check(len(_bc.clients) == 1, "reconnect after client close is accepted (no stale fd)")
+_bc.broadcast("KEY_Z")
+check(_c3.recv(64) == b"KEY_Z\n", "reconnected client receives broadcasts")
+_c3.close()
 _bc.close()
 check(not os.path.exists(_bpath), "PressBroadcaster.close() unlinks the socket")
 _bc2 = daemon.PressBroadcaster(os.path.join(_bdir, "p2.sock"))
@@ -402,10 +427,101 @@ if have_pyside:
     r = subprocess.run([sys.executable, "-c", _ft_code, os.path.join(REPO, "src")],
                        env=e_gui, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, timeout=60)
-    check("FLASH-OK" in r.stdout,
+    check(r.returncode == 0 and "FLASH-OK" in r.stdout,
           f"FlashTracker windows/prunes and Window wires the panel ({r.stdout.strip()[-200:]})")
 else:
     print("  skip  FlashTracker runtime check (PySide6 not installed)")
+
+# ---------------------------------------------------------------- TUI watch (v0.3.5)
+import contextlib as _contextlib
+import io as _io
+import time as _time
+import importlib.util as _ilu
+
+_spec = _ilu.spec_from_file_location("tui_mod", os.path.join(REPO, "src", "tui.py"))
+tui = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(tui)
+
+_buf = _io.StringIO()
+with _contextlib.redirect_stdout(_buf):
+    tui.render(flash_codes={"KEY_A"})
+check(tui.FLASH_HI in _buf.getvalue(), "TUI render highlights the flashed keycap")
+_buf = _io.StringIO()
+with _contextlib.redirect_stdout(_buf):
+    tui.render()
+check(tui.FLASH_HI not in _buf.getvalue(), "TUI plain render carries no highlight")
+
+# End-to-end: watch mode must redraw on a store change (tmp+rename, like the
+# daemon's atomic flush) without waiting for the poll tick. The fixture config
+# sets watch_seconds=30 so ONLY inotify can explain a fast update.
+_wdir = tempfile.mkdtemp()
+os.makedirs(os.path.join(_wdir, "keycounter"))
+_store = os.path.join(_wdir, "keycounter", "stats.json")
+with open(_store, "w", encoding="utf-8") as _wf:
+    json.dump({"keys": {"KEY_SPACE": 10}, "created_at": None,
+               "buttons": {}, "wheel": {}, "travel_px": 0}, _wf)
+_cdir = tempfile.mkdtemp()
+os.makedirs(os.path.join(_cdir, "keycounter"))
+with open(os.path.join(_cdir, "keycounter", "config.json"), "w", encoding="utf-8") as _cf:
+    json.dump({"watch_seconds": 30, "flush_seconds": 0.5}, _cf)
+_rdir = tempfile.mkdtemp()  # no press socket here: exercises the fallback path
+_e = env_for_sub()
+_e.update({"XDG_DATA_HOME": _wdir, "XDG_CONFIG_HOME": _cdir, "XDG_RUNTIME_DIR": _rdir,
+           "COLUMNS": "200", "LINES": "50"})
+_proc = subprocess.Popen([sys.executable, os.path.join(REPO, "src", "tui.py"), "--watch"],
+                         env=_e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+_time.sleep(0.4)  # let the watch loop register inotify and do its first render
+_found_store = False
+_tmp = _store + ".tmp"
+with open(_tmp, "w", encoding="utf-8") as _tf:
+    json.dump({"keys": {"KEY_SPACE": 4242}, "created_at": None,
+               "buttons": {}, "wheel": {}, "travel_px": 0}, _tf)
+os.replace(_tmp, _store)
+_deadline = _time.time() + 8
+while _time.time() < _deadline:
+    _line = _proc.stdout.readline()
+    if not _line:
+        break
+    if "4242" in _line:
+        _found_store = True
+        break
+_proc.kill()
+_proc.wait(timeout=5)
+check(_found_store, "TUI watch redraws on store change via inotify (poll tick not needed)"
+      + ("" if _found_store else f" [stderr: {_proc.stderr.read()[-300:]}]"))
+
+# End-to-end: a press notification on the press socket lights the cap up.
+_pdir = tempfile.mkdtemp()
+_srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+_srv.bind(os.path.join(_pdir, "keycounter_press.sock"))
+_srv.listen(1)
+_srv.settimeout(8)
+_e2 = dict(_e)
+_e2["XDG_RUNTIME_DIR"] = _pdir
+_p2 = subprocess.Popen([sys.executable, os.path.join(REPO, "src", "tui.py"), "--watch"],
+                       env=_e2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+_time.sleep(0.4)  # TUI connects to the fake press server at startup
+_found_flash = False
+try:
+    _conn, _ = _srv.accept()
+    _time.sleep(0.3)
+    _conn.sendall(b"KEY_SPACE\n")
+    _deadline = _time.time() + 8
+    while _time.time() < _deadline:
+        _line = _p2.stdout.readline()
+        if not _line:
+            break
+        if tui.FLASH_HI in _line:
+            _found_flash = True
+            break
+    _conn.close()
+except OSError:
+    pass
+_p2.kill()
+_p2.wait(timeout=5)
+_srv.close()
+check(_found_flash, "TUI watch flashes the pressed cap from the press socket"
+      + ("" if _found_flash else f" [stderr: {_p2.stderr.read()[-300:]}]"))
 
 # ---------------------------------------------------------------- doctor smoke
 r = subprocess.run([sys.executable, os.path.join(REPO, "src", "doctor.py")],

@@ -468,8 +468,12 @@ class PressBroadcaster:
             return
         conn, ckey = entry
         try:
-            self.selector.unregister(ckey)
-        except (KeyError, ValueError):
+            # unregister takes the FILE OBJECT, not the SelectorKey: passing
+            # the key raises ValueError("Invalid file object") and would leave
+            # a stale epoll entry, so the next client reusing this fd failed
+            # to register and got dropped (GUI flash dead until daemon restart).
+            self.selector.unregister(conn)
+        except (KeyError, ValueError, OSError):
             pass
         try:
             conn.close()
