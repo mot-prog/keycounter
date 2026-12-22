@@ -185,6 +185,34 @@ displayed on a tiny key, so 1000 appears 000" and asked for k/M shorthand.
 - Deployed gui/tui/daemon 0.3.4 to ~/.local/share/keycounter (cmp verified);
   user must REOPEN the GUI window (display-only change, daemon untouched).
 
+## v0.3.5 — GUI press-flash feedback (2026-12-22)
+
+User asked (m01277): a mode where each keypress pulses the pressed cap while
+the GUI is open, IF it does not significantly raise RAM/CPU; verify, then push.
+Verdict: cheap by design → implemented.
+
+- daemon.py `PressBroadcaster`: unix socket `$XDG_RUNTIME_DIR/keycounter_press.sock`
+  (0600), registered in the existing evdev selector; one non-blocking send per
+  COUNTED press (value==1, KEY_* only); empty-client check is the only cost
+  when no GUI is open; dead/slow clients dropped, never fatal; `close()` on
+  shutdown unlinks the socket. Stale socket unlinked at bind (flock guards
+  double daemon).
+- gui.py: `FlashTracker` (name→monotonic, pruned to 250 ms), `FLASH_S=0.25`,
+  `press_socket_path()`; Window connects at startup + retries in `reload()`;
+  `QSocketNotifier` on the fd; 50 ms flash timer runs ONLY while flashes alive
+  (≤20 fps repaints); `_paint_block` strokes a white rounded ring with alpha
+  fading 210→0 over the window. Panel keeps `flash=None` default so bare
+  KeyboardPanel({}) (tests) stays safe.
+- Init-order bug found by the new test: `reload()` referenced `press_sock`
+  before `Window.__init__` created it → wiring moved ABOVE the first reload().
+- Test gotcha: QWidget without QApplication aborts (SIGABRT, silent) — the
+  flash subprocess must build QApplication([]) first.
+- Tests: 57 checks (broadcaster bind/accept/deliver/drop/unlink + zero-client
+  no-op; FlashTracker window/prune; Window wires panel). Offscreen preview
+  .agent/flash_preview.png verified: Q/W/E/S rings fade with age, A expired.
+- NOT pushed yet (user verifies first). Deployed daemon/gui/tui 0.3.5 to
+  ~/.local/share/keycounter; host needs `keycounter restart` + GUI reopen.
+
 ## Test evidence
 
 - `python3 tests/test_keycounter.py` → 51 checks: migration correctness, no double-count

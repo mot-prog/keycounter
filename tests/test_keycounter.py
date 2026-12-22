@@ -354,6 +354,59 @@ if have_pyside:
 else:
     print("  skip  PySide6 GUI runtime check (PySide6 not installed)")
 
+# ---------------------------------------------------------------- press flash (v0.3.5)
+import selectors as _selectors
+import socket as _socket
+
+_bdir = tempfile.mkdtemp()
+_bpath = os.path.join(_bdir, "press.sock")
+_sel = _selectors.DefaultSelector()
+_bc = daemon.PressBroadcaster(_bpath)
+_bc.start(_sel)
+check(_bc.sock is not None and os.path.exists(_bpath),
+      "PressBroadcaster binds a unix socket")
+_c = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+_c.connect(_bpath)
+_bc.accept_pending()
+check(len(_bc.clients) == 1, "PressBroadcaster accepts a connected client")
+_bc.broadcast("KEY_A")
+check(_c.recv(64) == b"KEY_A\n", "broadcast delivers 'KEY_A\\n' to the client")
+_c.close()
+for _n in ("KEY_B", "KEY_C", "KEY_D"):
+    _bc.broadcast(_n)  # send to a closed peer errors; client must be dropped
+check(not _bc.clients, "dead client dropped on send error (daemon never crashes)")
+_bc.close()
+check(not os.path.exists(_bpath), "PressBroadcaster.close() unlinks the socket")
+_bc2 = daemon.PressBroadcaster(os.path.join(_bdir, "p2.sock"))
+_bc2.start(_sel)
+_bc2.broadcast("KEY_Q")  # zero clients: no-op, must not raise
+_bc2.close()
+_sel.close()
+
+if have_pyside:
+    _ft_code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "import gui;"
+        "from PySide6.QtWidgets import QApplication;"
+        "app = QApplication([]);"
+        "ft = gui.FlashTracker(flash_s=0.1);"
+        "t0 = 1000.0;"
+        "ft.press('KEY_A', now=t0);"
+        "assert list(ft.active(now=t0 + 0.05)) == ['KEY_A'];"
+        "assert ft.active(now=t0 + 0.2) == {}, 'flash pruned after window';"
+        "win = gui.Window();"
+        "assert win.panel.flash is win.flash, 'panel wired to tracker';"
+        "win.flash.press('KEY_A');"
+        "assert win.flash_timer is not None;"
+        "print('FLASH-OK')")
+    r = subprocess.run([sys.executable, "-c", _ft_code, os.path.join(REPO, "src")],
+                       env=e_gui, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=60)
+    check("FLASH-OK" in r.stdout,
+          f"FlashTracker windows/prunes and Window wires the panel ({r.stdout.strip()[-200:]})")
+else:
+    print("  skip  FlashTracker runtime check (PySide6 not installed)")
+
 # ---------------------------------------------------------------- doctor smoke
 r = subprocess.run([sys.executable, os.path.join(REPO, "src", "doctor.py")],
                    env=env_for_sub(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

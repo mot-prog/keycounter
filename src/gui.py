@@ -8,13 +8,15 @@ PySide6). Renders keyboard + mouse panels; refreshes every 5 s.
 """
 
 import os
+import socket
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tui  # noqa: E402  (reuses MAIN/NAV/NUM rows, load_stats, since_line, human_travel)
 
 try:
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import Qt, QTimer, QSocketNotifier
     from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
     from PySide6.QtWidgets import (QApplication, QLabel, QVBoxLayout, QWidget)
 except ImportError:
@@ -30,6 +32,32 @@ CAP = QColor(38, 38, 50)
 CAP_EDGE = QColor(58, 58, 74)
 TEXT = QColor(205, 212, 220)
 TEXT_DIM = QColor(120, 126, 140)
+
+# Press-flash feedback (v0.3.5): the daemon pushes live key names over a
+# unix socket; each cap pulses white for this long after a press.
+FLASH_S = 0.25
+
+
+def press_socket_path():
+    rd = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rd, "keycounter_press.sock")
+
+
+class FlashTracker:
+    """name -> last-press monotonic time, pruned to the flash window."""
+
+    def __init__(self, flash_s=FLASH_S):
+        self.flash_s = flash_s
+        self.flashes = {}
+
+    def press(self, name, now=None):
+        self.flashes[name] = time.monotonic() if now is None else now
+
+    def active(self, now=None):
+        now = time.monotonic() if now is None else now
+        self.flashes = {n: t for n, t in self.flashes.items()
+                        if now - t < self.flash_s}
+        return self.flashes
 
 # Heat bands mirroring the TUI: blue -> green -> yellow -> red
 BANDS = [(0.0, QColor(96, 165, 250)), (0.20, QColor(96, 165, 250)),
@@ -97,6 +125,7 @@ class KeyboardPanel(QWidget):
     def __init__(self, counts):
         super().__init__()
         self.counts = counts
+        self.flash = None  # FlashTracker set by Window; None keeps paint safe
         self.font_for = lambda size: QFont("DejaVu Sans Mono", size, QFont.Weight.Bold)
         self.main_w = max(rows_width(r) for r in tui.MAIN_ROWS)
         self.nav_w = max(rows_width(r) for r in tui.NAV_ROWS)
@@ -124,6 +153,9 @@ class KeyboardPanel(QWidget):
 
     def _paint_block(self, p, rows, x0, max_c):
         y = UNIT // 2
+        now = time.monotonic()
+        flashes = self.flash.flashes if self.flash is not None else {}
+        flash_s = self.flash.flash_s if self.flash is not None else FLASH_S
         for row in rows:
             x = x0
             for code, label, w in row:
@@ -146,6 +178,15 @@ class KeyboardPanel(QWidget):
                         p.setFont(cf)
                         p.drawText(lx + 3, ly + 2, lw - 6, lh - 4,
                                    int(Qt.AlignRight | Qt.AlignBottom), text)
+                    t = flashes.get(code)
+                    if t is not None:
+                        age = now - t
+                        if age < flash_s:
+                            alpha = int(210 * (1.0 - age / flash_s))
+                            if alpha > 0:
+                                p.setPen(QPen(QColor(255, 255, 255, alpha), 2))
+                                p.setBrush(Qt.NoBrush)
+                                p.drawRoundedRect(*rect, 4, 4)
                 x += wpx
             y += UNIT + GAP
 
@@ -179,17 +220,70 @@ class Window(QWidget):
         lay.addWidget(self.header)
         lay.addWidget(self.panel, 0, Qt.AlignHCenter)
         lay.addWidget(self.mouse_lbl)
+        self.flash = FlashTracker()
+        self.panel.flash = self.flash
+        self.flash_timer = QTimer(self)
+        self.flash_timer.setInterval(50)  # <=20 fps, only while flashes alive
+        self.flash_timer.timeout.connect(self._flash_tick)
+        self.press_sock = None
+        self.press_notifier = None
+        self._press_connect()
         self.reload()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.reload)
         self._apply_refresh()
         self.timer.timeout.connect(self._apply_refresh)
 
+    def _press_connect(self):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(press_socket_path())
+            s.setblocking(False)
+            self.press_sock = s
+            self.press_notifier = QSocketNotifier(s.fileno(), QSocketNotifier.Read, self)
+            self.press_notifier.activated.connect(self._press_ready)
+        except OSError:
+            self.press_sock = None  # daemon older/absent: retry on next reload
+
+    def _press_disconnect(self):
+        if self.press_notifier is not None:
+            self.press_notifier.activated.disconnect()
+            self.press_notifier.deleteLater()
+            self.press_notifier = None
+        if self.press_sock is not None:
+            try:
+                self.press_sock.close()
+            except OSError:
+                pass
+            self.press_sock = None
+
+    def _press_ready(self):
+        try:
+            data = self.press_sock.recv(65536)
+        except OSError:
+            data = b""
+        if not data:
+            self._press_disconnect()
+            return
+        for name in data.decode(errors="replace").splitlines():
+            if name:
+                self.flash.press(name)
+        if not self.flash_timer.isActive():
+            self.flash_timer.start()
+        self.panel.update()
+
+    def _flash_tick(self):
+        if not self.flash.active():
+            self.flash_timer.stop()
+        self.panel.update()
+
     def _apply_refresh(self):
         # watch_seconds from ~/.config/keycounter/config.json, re-read each tick
         self.timer.start(int(tui.read_app_config()["watch_seconds"] * 1000))
 
     def reload(self):
+        if self.press_sock is None:
+            self._press_connect()
         counts, created, source, mouse = tui.load_stats()
         total = sum(int(v) for v in counts.values() if isinstance(v, int))
         since = tui.since_line(created) or "no lifetime data yet"

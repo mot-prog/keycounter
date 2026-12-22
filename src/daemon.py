@@ -19,12 +19,13 @@ import math
 import os
 import shutil
 import signal
+import socket
 import sys
 import time
 from datetime import datetime, timezone
 from selectors import DefaultSelector, EVENT_READ
 
-APP_VERSION = "0.3.4"
+APP_VERSION = "0.3.5"
 DB_VERSION = 2  # v2 shape = keys + buttons + wheel + travel_px
 
 try:
@@ -75,6 +76,7 @@ DB_FILE = os.path.join(STATE_DIR, "stats.json")
 DB_TMP = DB_FILE + ".tmp"
 DB_BAK = DB_FILE + ".bak"
 LOCK_FILE = os.path.join(_runtime_dir(), "keycounterd.lock")
+PRESS_SOCK = os.path.join(_runtime_dir(), "keycounter_press.sock")
 LEGACY_SESSION_FILE = os.path.join(_runtime_dir(), "keycounter_session.json")
 
 
@@ -393,6 +395,116 @@ def drop_device(selector, key, tracked):
         pass
 
 
+# ------------------------------------------------------- press broadcast
+
+class PressBroadcaster:
+    """Live press notifications for GUI flash feedback (v0.3.5+).
+
+    Unix domain socket; the daemon pays for it only while a client is
+    connected (one non-blocking send per counted key press, microseconds).
+    With no GUI open the cost is a single empty-dict check per press.
+    A broken or slow client is dropped, never fatal."""
+
+    def __init__(self, path=PRESS_SOCK):
+        self.path = path
+        self.sock = None
+        self.key = None
+        self.selector = None
+        self.clients = {}  # fd -> (socket, selector key)
+
+    def start(self, selector):
+        try:
+            if os.path.exists(self.path):
+                os.unlink(self.path)
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.bind(self.path)
+            self.sock.listen(4)
+            self.sock.setblocking(False)
+            os.chmod(self.path, 0o600)
+        except OSError as exc:
+            log(f"press socket disabled ({exc}); GUI flash feedback off")
+            self.sock = None
+            return
+        self.selector = selector
+        self.key = selector.register(self.sock, EVENT_READ)
+        log(f"press socket listening at {self.path}")
+
+    def handle_key(self, key):
+        """Selector callback: True when the event belonged to the broadcaster."""
+        if self.sock is not None and key.fileobj is self.sock:
+            self.accept_pending()
+            return True
+        fd = key.fileobj.fileno()
+        if fd not in self.clients:
+            return False
+        conn = self.clients[fd][0]
+        try:
+            if conn.recv(4096):  # clients never send; data means garbage
+                return True
+        except OSError:
+            pass
+        self.drop(fd)
+        return True
+
+    def accept_pending(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+            conn.setblocking(False)
+            try:
+                ckey = self.selector.register(conn, EVENT_READ)
+            except (KeyError, ValueError, OSError):
+                conn.close()
+                return
+            self.clients[conn.fileno()] = (conn, ckey)
+
+    def drop(self, fd):
+        entry = self.clients.pop(fd, None)
+        if entry is None:
+            return
+        conn, ckey = entry
+        try:
+            self.selector.unregister(ckey)
+        except (KeyError, ValueError):
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def broadcast(self, name):
+        if not self.clients:
+            return
+        data = name.encode() + b"\n"
+        for fd in list(self.clients):
+            try:
+                self.clients[fd][0].send(data)
+            except OSError:
+                self.drop(fd)
+
+    def close(self):
+        for fd in list(self.clients):
+            self.drop(fd)
+        if self.sock is not None:
+            try:
+                if self.selector is not None:
+                    self.selector.unregister(self.sock)
+            except (KeyError, ValueError):
+                pass
+            try:
+                self.sock.close()
+            finally:
+                self.sock = None
+                try:
+                    os.unlink(self.path)
+                except OSError:
+                    pass
+
+
 # ---------------------------------------------------------------- main
 
 def acquire_lock():
@@ -424,6 +536,8 @@ def main():
     selector = DefaultSelector()
     tracked = {}
     denied_logged = set()
+    broadcaster = PressBroadcaster()
+    broadcaster.start(selector)
 
     stopping = {"flag": False}
 
@@ -446,12 +560,18 @@ def main():
     while not stopping["flag"]:
         scan_devices(selector, tracked, denied_logged)  # hotplug: attach/detach safely
         for key, _ in selector.select(timeout=1.0):
+            if broadcaster.handle_key(key):
+                continue
             dev = key.fileobj
             try:
                 changed = False
                 for event in dev.read():
                     if handle_event(event, state, dev):
                         changed = True
+                        if event.type == ecodes.EV_KEY and event.value == 1:
+                            pname = press_name(event.code)
+                            if pname:
+                                broadcaster.broadcast(pname)
                 if flush_travel(dev, state):  # evdev.read() filters EV_SYN
                     changed = True
                 if changed:
@@ -475,6 +595,7 @@ def main():
                 last_flush = now
             except OSError as exc:
                 log(f"ERROR persisting stats: {exc}")
+    broadcaster.close()
     if dirty:
         save_state(state)
     log("shutdown complete (final flush done)")

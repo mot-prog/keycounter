@@ -93,6 +93,20 @@ keycounter config flush_seconds=2 watch_seconds=1
 
 Config file: `~/.config/keycounter/config.json` (created on first `config` write).
 
+## Press flash (GUI)
+
+While the GUI window is open, every counted key press pulses its keycap with a
+white ring that fades over ~250 ms, so you can see exactly which key fired in
+real time (the daemon pushes press names live over a unix socket at
+`$XDG_RUNTIME_DIR/keycounter_press.sock`; the GUI reconnects automatically if
+the daemon restarts).
+
+Cost is negligible by design: with the GUI **closed** the daemon does a single
+empty-dict check per press; with it **open** it adds one non-blocking socket
+send per counted press (microseconds) and the GUI repaints at most 20 fps,
+only while a flash is alive. A broken or slow client is dropped, never fatal.
+No toggle needed — it is inert whenever no GUI is connected.
+
 ## Fn key not counted?
 
 Most laptop embedded controllers (and many desktop keyboards) **swallow Fn inside

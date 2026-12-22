@@ -13,7 +13,7 @@ import shutil
 import sys
 from datetime import datetime
 
-APP_VERSION = "0.3.4"
+APP_VERSION = "0.3.5"
 
 
 def _data_home():
