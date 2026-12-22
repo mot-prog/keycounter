@@ -15,7 +15,7 @@ import tui  # noqa: E402  (reuses MAIN/NAV/NUM rows, load_stats, since_line, hum
 
 try:
     from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtGui import QColor, QFont, QPainter, QPen
+    from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
     from PySide6.QtWidgets import (QApplication, QLabel, QVBoxLayout, QWidget)
 except ImportError:
     sys.stderr.write(
@@ -51,12 +51,53 @@ def rows_width(rows):
     return sum(w for _, _, w in rows) / 5.0
 
 
+def _count_unit(count):
+    if count >= 1_000_000:
+        return count / 1_000_000, "M"
+    if count >= 1_000:
+        return count / 1_000, "k"
+    return None, ""
+
+
+def compact_count(count, decimal=True):
+    """User-requested shorthand: 1000 -> '1k', 6452 -> '6.5k',
+    1_300_000 -> '1.3M', 2_000_000 -> '2M'. decimal=False drops the
+    fraction for caps too narrow even for it."""
+    x, unit = _count_unit(count)
+    if not unit:
+        return str(count)
+    if not decimal:
+        return f"{int(x)}{unit}"
+    return f"{x:.1f}{unit}".replace(f".0{unit}", unit)
+
+
+def count_label(count, avail_px, font_for):
+    """Return (text, QFont) whose rendered width fits avail_px.
+
+    Exact comma form first (shrunk 8 -> 6 pt), then compact k/M ('6.5k',
+    then '6k' on tight caps). NEVER clip: a right-aligned label wider than
+    its keycap loses its LEADING digits on the left, which read as a wrong
+    (much smaller) number while the cap color still tells the true story —
+    the v0.3.3 bug: the user saw '1000 displayed as 000'."""
+    _, unit = _count_unit(count)
+    candidates = [f"{count:,}"]
+    if unit:
+        candidates += [compact_count(count), compact_count(count, decimal=False)]
+    for text in candidates:
+        for size in (8, 7, 6):
+            f = font_for(size)
+            if QFontMetrics(f).horizontalAdvance(text) <= avail_px:
+                return text, f
+    return compact_count(count, decimal=False), font_for(6)
+
+
 class KeyboardPanel(QWidget):
     """Paints MAIN + NAV + NUM blocks with heat-filled keycaps."""
 
     def __init__(self, counts):
         super().__init__()
         self.counts = counts
+        self.font_for = lambda size: QFont("DejaVu Sans Mono", size, QFont.Weight.Bold)
         self.main_w = max(rows_width(r) for r in tui.MAIN_ROWS)
         self.nav_w = max(rows_width(r) for r in tui.NAV_ROWS)
         self.num_w = max(rows_width(r) for r in tui.NUM_ROWS)
@@ -101,9 +142,10 @@ class KeyboardPanel(QWidget):
                                int(Qt.AlignLeft | Qt.AlignTop), label)
                     if count:
                         p.setPen(QColor(15, 15, 20))
-                        p.setFont(self.count_font)
+                        text, cf = count_label(count, lw - 6, self.font_for)
+                        p.setFont(cf)
                         p.drawText(lx + 3, ly + 2, lw - 6, lh - 4,
-                                   int(Qt.AlignRight | Qt.AlignBottom), f"{count:,}")
+                                   int(Qt.AlignRight | Qt.AlignBottom), text)
                 x += wpx
             y += UNIT + GAP
 

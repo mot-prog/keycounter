@@ -163,6 +163,28 @@ corrected to ≥ 3.9 (CI proves it).
   annotations (base64 the payload) and public `check-runs/{id}/annotations`;
   commit-comment POST reported success but never appeared — don't use it.
 
+## v0.3.4 — GUI count labels: no clipping + k/M shorthand (2026-12-22)
+
+User reported (m01157): GUI colors match usage but printed per-key numbers
+look wrong; later diagnosed it himself (m01230): "text is just too big to be
+displayed on a tiny key, so 1000 appears 000" and asked for k/M shorthand.
+
+- Root cause: `_paint_block` drew `f"{count:,}"` at 8 pt bold right-aligned in
+  a ~22 px box (1U cap); Qt clips the LEFT of an overflowing right-aligned
+  label, so 10 530 showed as a fragment ("…530") while the cap fill (heat of
+  the true count) stayed correct — colors right, numbers wrong. TUI was never
+  affected (fmt_count compacts to cell width); GUI never got that treatment.
+- Fix (src/gui.py): `count_label(count, avail_px, font_for)` tries exact comma
+  form shrunk 8→7→6 pt, then `compact_count` with one decimal (`6.5k`,
+  `1.3M`, `.0` stripped → `1k`, `24k`), then integer k/M; NEVER clips.
+  `compact_count`/`_count_unit` per user rule: ≥1 000 → k, ≥1 000 000 → M.
+- Tests: subprocess asserts every label fits avail for live-store magnitudes
+  (22194…1300000) + shorthand values; suite 51 checks green.
+- Offscreen 4x crop verified: 1U caps show `8k`/`6.2k`/`13k`, wide caps keep
+  exact `5,795`/`13,049`; <1000 always exact.
+- Deployed gui/tui/daemon 0.3.4 to ~/.local/share/keycounter (cmp verified);
+  user must REOPEN the GUI window (display-only change, daemon untouched).
+
 ## Test evidence
 
 - `python3 tests/test_keycounter.py` → 51 checks: migration correctness, no double-count
